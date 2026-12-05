@@ -65,11 +65,19 @@ std::optional<dualsense::DualSenseInputState> decodeInput(const Frame &f, const 
     auto state = platform::mapXInputState(snap);
     if (f[14] & 8)
         state.buttons |= dualsense::button::kPs;
-    // SDL Vader coordinate convention: physical words 0,2,-1 -> pitch,yaw,roll.
-    // Full-scale +/-2000 dps maps to VIIPER calibration 8192 counts / 500 dps.
-    state.gyroX = word(17);
-    state.gyroY = word(21);
-    state.gyroZ = clamp16(-int(word(19)));
+    // Firmware 7.2.2.8, receiver 0.4.8.5: labelled front-edge lift, flat left
+    // turn and right-grip lift produced +word1, -word0 and -word2 respectively.
+    const auto g0 = word(17), g1 = word(19), g2 = word(21);
+    if (info.firmware == 0x7228) {
+        state.gyroX = g1;
+        state.gyroY = clamp16(-int(g0));
+        state.gyroZ = clamp16(-int(g2));
+    } else {
+        // Retain the original SDL-based layout for unmeasured firmware.
+        state.gyroX = g0;
+        state.gyroY = g2;
+        state.gyroZ = clamp16(-int(g1));
+    }
     // 4096 counts/g on Vader, 8192 counts/g in VIIPER 0.9 feature report 0x05.
     state.accelX = clamp16(2 * word(23));
     state.accelY = clamp16(2 * word(27));

@@ -68,6 +68,20 @@ int main() {
     assert(state->buttons==(kCross|kL1|kR1|kL2|kR2|kPs));
     assert(state->gyroX==1300 && state->gyroY==-600 && state->gyroZ==32767);
     assert(state->accelX==1024 && state->accelY==8192 && state->accelZ==1536);
+    // Actual signed gyro samples from three labelled movements on firmware 7.2.2.8.
+    auto current = *id;
+    current.firmware = 0x7228;
+    auto checkGyro = [&](int g0, int g1, int g2, int pitch, int yaw, int roll) {
+        put(17, g0); put(19, g1); put(21, g2); seal(ef);
+        assert(v::unpack(ef, parsed));
+        const auto sample = v::decodeInput(parsed, current);
+        assert(sample && sample->gyroX == pitch && sample->gyroY == yaw && sample->gyroZ == roll);
+        assert(sample->accelX == 1024 && sample->accelY == 8192 && sample->accelZ == 1536);
+    };
+    checkGyro(145, 2417, 150, 2417, -145, -150);       // pitch
+    checkGyro(-3466, -258, -339, -258, 3466, 339);     // yaw
+    checkGyro(449, -247, -1288, -247, -449, 1288);     // roll
+    checkGyro(-32768, 32767, -32768, 32767, 32767, 32767);
     auto badEf=ef;badEf[8]^=1;assert(!v::unpack(badEf,parsed));
     auto bad=f;bad[31]^=1;assert(!v::parseInfo(bad,error));
     auto unknown=f;unknown[5]=0x80;seal(unknown);assert(!v::parseInfo(unknown,error));
