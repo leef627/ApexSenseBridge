@@ -66,17 +66,19 @@ int main() {
     assert(state->l2==190 && state->r2==210 && state->dpad==9);
     using namespace asb::dualsense::button;
     assert(state->buttons==(kCross|kL1|kR1|kL2|kR2|kPs));
-    assert(state->gyroX==1300 && state->gyroY==-600 && state->gyroZ==32767);
+    assert(state->gyroX==-32768 && state->gyroY==-1300 && state->gyroZ==600);
     assert(state->accelX==1024 && state->accelY==8192 && state->accelZ==1536);
     // Actual signed gyro samples from three labelled movements on firmware 7.2.2.8.
-    auto current = *id;
-    current.firmware = 0x7228;
     auto checkGyro = [&](int g0, int g1, int g2, int pitch, int yaw, int roll) {
         put(17, g0); put(19, g1); put(21, g2); seal(ef);
         assert(v::unpack(ef, parsed));
-        const auto sample = v::decodeInput(parsed, current);
-        assert(sample && sample->gyroX == pitch && sample->gyroY == yaw && sample->gyroZ == roll);
-        assert(sample->accelX == 1024 && sample->accelY == 8192 && sample->accelZ == 1536);
+        for (std::uint16_t firmware : {0x7226, 0x7228, 0x0000}) {
+            auto controller = *id;
+            controller.firmware = firmware;
+            const auto sample = v::decodeInput(parsed, controller);
+            assert(sample && sample->gyroX == pitch && sample->gyroY == yaw && sample->gyroZ == roll);
+            assert(sample->accelX == 1024 && sample->accelY == 8192 && sample->accelZ == 1536);
+        }
     };
     checkGyro(145, 2417, 150, 2417, -145, -150);       // pitch
     checkGyro(-3466, -258, -339, -258, 3466, 339);     // yaw

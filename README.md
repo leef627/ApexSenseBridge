@@ -189,6 +189,10 @@ existing global bridge session must be stopped first. A silent stream ends the
 session. This stage does not enable Vader in Tray automation, forward feedback
 to its motors, switch profiles, change lighting or implement power-cycle recovery.
 
+All Vader 5 Pro firmware versions use the same gyro mapping: pitch = +word 1,
+yaw = -word 0, roll = -word 2 (zero-based). This mapping was verified in-game
+with firmware 7.2.2.8 and receiver firmware 0.4.8.5.
+
 ## Supported Controllers
 
 | Controller | Connection Modes | Hardware Verification Status | Special Features |
