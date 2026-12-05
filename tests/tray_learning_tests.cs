@@ -1413,6 +1413,10 @@ internal static class TrayLearningTests
             ControllerDetectionService.ParseVerifiedModel("Verified: Apex 5 (k5)") == "apex5" &&
             ControllerDetectionService.ParseVerifiedModel("Verified: Apex 6 Pro (k6)") == "apex6",
             "Verified controller identities did not map to their profiles.");
+        Assert(ControllerDetectionService.ParseVerifiedModel("Verified: Vader 5 Pro (DeviceType 0x82)") == "vader5pro" &&
+            ControllerDetectionService.ParseVerifiedModel("[0] Flydigi Vader 5 Pro") == "unsupported" &&
+            !ControllerDetectionService.IsApexModel("vader5pro") &&
+            ControllerDetectionService.LocksOnboardProfile("vader5pro"), "Vader identity is diagnostic only");
         Assert(ControllerDetectionService.ParseVerifiedModel("Product: Apex 6 Pro") == "unsupported",
             "An unverified marketing name unlocked calibration.");
         string candidate;

@@ -403,7 +403,7 @@ namespace ApexSenseBridgeTray.Services
 
         private static bool IsVerifiedModel(string model)
         {
-            return IsApexModel(model) || model == "unsupported";
+            return IsApexModel(model) || model == "vader5pro" || model == "unsupported";
         }
 
         private static string ModelOfStatus(string status)
@@ -413,7 +413,7 @@ namespace ApexSenseBridgeTray.Services
 
         internal static string ModelName(string model)
         {
-            return model == "apex4" ? "Apex 4" : model == "apex5" ? "Apex 5" : model == "apex6" ? "Apex 6 Pro" : null;
+            return model == "apex4" ? "Apex 4" : model == "apex5" ? "Apex 5" : model == "apex6" ? "Apex 6 Pro" : model == "vader5pro" ? "Vader 5 Pro" : null;
         }
 
         // One missed list/identify reply must not flap a verified controller.
@@ -502,7 +502,8 @@ namespace ApexSenseBridgeTray.Services
 
         internal static bool LocksOnboardProfile(string status)
         {
-            return string.Equals(status, "apex4", StringComparison.OrdinalIgnoreCase) ||
+            return string.Equals(status, "vader5pro", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(status, "apex4", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(status, "unsupported", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -512,6 +513,7 @@ namespace ApexSenseBridgeTray.Services
             if (Regex.IsMatch(output, @"Verified:\s+Apex 4\b", RegexOptions.IgnoreCase)) return "apex4";
             if (Regex.IsMatch(output, @"Verified:\s+Apex 5\b", RegexOptions.IgnoreCase)) return "apex5";
             if (Regex.IsMatch(output, @"Verified:\s+Apex 6 Pro\b", RegexOptions.IgnoreCase)) return "apex6";
+            if (Regex.IsMatch(output, @"^Verified: Vader 5 Pro \(DeviceType 0x82\)\r?$", RegexOptions.Multiline)) return "vader5pro";
             return "unsupported";
         }
 

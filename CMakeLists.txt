@@ -46,6 +46,7 @@ add_library(asb_core STATIC
     src/flydigi/Apex4WritePacing.cpp
     src/flydigi/Apex5Identity.cpp
     src/flydigi/Apex5Input.cpp
+    src/flydigi/Vader5Pro.cpp
     src/flydigi/Apex5Protocol.cpp
     src/flydigi/Apex6BatteryRefresher.cpp
     src/flydigi/Apex6Imu.cpp
@@ -282,6 +283,10 @@ if(BUILD_TESTING)
         target_compile_options(ApexSenseBridgeIdentityTests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME identity_guard COMMAND ApexSenseBridgeIdentityTests)
+
+    add_executable(ApexSenseBridgeVader5IdentityTests tests/test_vader5_identity.cpp)
+    target_link_libraries(ApexSenseBridgeVader5IdentityTests PRIVATE asb_core)
+    add_test(NAME vader5_identity COMMAND ApexSenseBridgeVader5IdentityTests)
 
     add_executable(ApexSenseBridgeApex6MotionGuardTests tests/test_apex6_motion_guard.cpp)
     target_link_libraries(ApexSenseBridgeApex6MotionGuardTests PRIVATE asb_core)

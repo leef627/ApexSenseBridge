@@ -1,3 +1,5 @@
+#include "flydigi/Vader5Pro.h"
+
 #include "flydigi/Apex5Device.h"
 #include "flydigi/Apex6Lighting.h"
 
@@ -224,6 +226,7 @@ std::vector<HidDeviceInfo> Apex5Device::findCandidates(std::string& error) {
     std::vector<HidDeviceInfo> candidates;
 
     std::copy_if(all.begin(), all.end(), std::back_inserter(candidates), [](const HidDeviceInfo& info) {
+        if (vader5::isProduct(info)) return vader5::isCandidate(info);
         const bool apex6Pro = apex6::isProduct(info.vendorId, info.productId) &&
                               info.usagePage == apex6::kUsagePage;
         const bool apex5 = info.vendorId == kVendorId &&
@@ -286,6 +289,10 @@ bool Apex5Device::verifyIdentity(std::string& error,
                                 const std::function<bool()>& shouldStop) {
     if (!isOpen()) {
         error = "APEX device is not open";
+        return false;
+    }
+    if (vader5::isProduct(info())) {
+        error = "37D7:2401 is a Vader protocol candidate; only list and identify are available.";
         return false;
     }
     identityUnanswered_ = false;

@@ -46,6 +46,7 @@ std::optional<VirtualDualSenseDiscovery> readNewVirtualDualSenseFirmware(
 std::optional<asb::dualsense::VirtualDualSenseBackend> parseVirtualDualSenseBackend(
     std::string_view name);
 void printDevice(const asb::HidDeviceInfo& info, std::size_t index);
+std::optional<asb::HidDeviceInfo> selectCandidateInfo(int argc, char** argv, std::string& error);
 std::optional<std::size_t> parseIndex(int argc, char** argv);
 std::optional<asb::flydigi::Apex5Device> openSelected(
     int argc, char** argv, std::string& error);

@@ -1,3 +1,5 @@
+#include "flydigi/Vader5Pro.h"
+
 #include "cli/Commands.h"
 #include "cli/CommandSupport.h"
 #include "diagnostics/HidDiagnostics.h"
@@ -207,6 +209,8 @@ void printDevice(const asb::HidDeviceInfo& info, std::size_t index) {
               << "    Reports      input=" << info.inputReportLength
               << " output=" << info.outputReportLength << " bytes\n"
               << "    Path         " << narrowAscii(info.path) << '\n';
+    if (asb::flydigi::vader5::isCandidate(info))
+        std::cout << "    Protocol     Vader 5 Pro candidate (read-only identification)\n";
 }
 
 std::optional<std::size_t> parseIndex(int argc, char** argv) {
@@ -288,7 +292,7 @@ std::optional<asb::flydigi::Apex5Device> openFirstVerifiedCandidate(
     return device;
 }
 
-std::optional<asb::flydigi::Apex5Device> openSelected(int argc, char** argv, std::string& error) {
+std::optional<asb::HidDeviceInfo> selectCandidateInfo(int argc, char** argv, std::string& error) {
     auto candidates = orderedCandidates(error);
     if (!error.empty() && candidates.empty()) {
         return std::nullopt;
@@ -312,7 +316,13 @@ std::optional<asb::flydigi::Apex5Device> openSelected(int argc, char** argv, std
         return std::nullopt;
     }
 
-    auto device = asb::flydigi::Apex5Device::open(candidates[index], error);
+    return candidates[index];
+}
+
+std::optional<asb::flydigi::Apex5Device> openSelected(int argc, char** argv, std::string& error) {
+    auto info = selectCandidateInfo(argc, argv, error);
+    if (!info) return std::nullopt;
+    auto device = asb::flydigi::Apex5Device::open(*info, error);
     if (!device || !device->verifyIdentity(error)) {
         return std::nullopt;
     }

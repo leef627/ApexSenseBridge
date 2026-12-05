@@ -1225,6 +1225,10 @@ namespace ApexSenseBridgeTray
             {
                 shortLabel = "Apex 6 Pro";
             }
+            else if (status == "vader5pro")
+            {
+                shortLabel = "Vader 5 Pro";
+            }
             else if (string.Equals(status, "unsupported", StringComparison.OrdinalIgnoreCase))
             {
                 shortLabel = LocalizationManager.Get("Loc_StatusUnknown");

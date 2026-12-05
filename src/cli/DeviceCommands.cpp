@@ -1,3 +1,5 @@
+#include "flydigi/Vader5Pro.h"
+
 #include "cli/Commands.h"
 #include "cli/CommandSupport.h"
 #include "core/TriggerResetGuard.h"
@@ -361,10 +363,63 @@ int commandDryRun() {
     return 0;
 }
 
-int commandIdentify(int argc, char** argv) {
+static int identifyVader5(const asb::HidDeviceInfo& hid) {
+    namespace v = asb::flydigi::vader5;
     std::string error;
-    auto device = openSelected(argc, argv, error);
-    if (!device) {
+    asb::flydigi::TransportPtr transport(asb::platform::createHidTransport(hid, error));
+    if (!transport || !transport->isOpen()) {
+        std::cerr << "Vader HID open failed: " << error << '\n';
+        return 3;
+    }
+    v::Frame frame{};
+    auto read = [&](v::ReadCommand cmd) {
+        v::Exchange stats{};
+        const bool ok = v::query(*transport, cmd, frame, stats, error);
+        std::cout << "Vader query " << hex16(static_cast<unsigned>(cmd))
+                  << " (report ID 0; " << hid.outputReportLength << " B OUT, "
+                  << hid.inputReportLength << " B IN): writes=" << stats.writes
+                  << " reports=" << stats.reports << " unrelated=" << stats.unrelated
+                  << " malformed=" << stats.malformed << '\n';
+        return ok;
+    };
+    if (!read(v::ReadCommand::Info)) {
+        std::cerr << "Vader identity query failed: " << error << '\n';
+        return 3;
+    }
+    const auto id = v::parseInfo(frame, error);
+    if (!id) { std::cerr << "Identity refused: " << error << '\n'; return 3; }
+    std::cout << "Verified: Vader 5 Pro (DeviceType 0x82)\nModel: " << v::kModel
+              << "\nFirmware: " << v::firmwareVersion(id->firmware)
+              << "\nConnection field (raw): " << hex16(id->connection)
+              << "\nReceiver firmware field: " << v::firmwareVersion(id->receiverFirmware) << '\n';
+    const auto pct = v::batteryPercent(id->battery);
+    const auto state = id->battery >> 4;
+    std::cout << "Battery: " << (pct ? std::to_string(*pct) + "%" : "unknown")
+              << " (" << (state == 0 ? "on battery" : state == 1 ? "charging" :
+                           state == 2 ? "full" : "unknown") << ", raw " << hex16(id->battery) << ")\n";
+    if (v::kCapabilities.readActiveSlot && read(v::ReadCommand::ActiveSlot)) {
+        if (const auto slot = v::parseSlot(frame))
+            std::cout << "Active slot: " << (*slot % 4 + 1) << (*slot >= 4 ? " (Switch bank)" : " (standard bank)") << '\n';
+        else std::cout << "Active slot: unknown (unexpected slot value)\n";
+    } else std::cout << "Active slot: unavailable: " << error << '\n';
+    std::cout << "Capabilities: identity, battery status, read active slot; bridging disabled in phase 1.\n";
+    return 0;
+}
+
+int commandIdentify(int argc, char** argv) {
+    if (argc > 3 || (argc == 3 &&
+        (std::string_view(argv[2]).empty() ||
+         std::string_view(argv[2]).find_first_not_of("0123456789") != std::string_view::npos ||
+         !parseIndex(argc, argv)))) {
+        std::cerr << "Usage: ApexSenseBridge identify [index]\n";
+        return 2;
+    }
+    std::string error;
+    auto info = selectCandidateInfo(argc, argv, error);
+    if (!info) { std::cerr << "Identity check failed: " << error << '\n'; return 3; }
+    if (asb::flydigi::vader5::isCandidate(*info)) return identifyVader5(*info);
+    auto device = asb::flydigi::Apex5Device::open(*info, error);
+    if (!device || !device->verifyIdentity(error)) {
         std::cerr << "Identity check failed: " << error << '\n';
         return 3;
     }

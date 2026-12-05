@@ -169,6 +169,21 @@ See the [changelog](CHANGELOG.md) for the development history and the
 
 ---
 
+## Vader 5 Pro identity diagnostics (phase 1)
+
+On Windows, `list` marks the unnumbered vendor collection at `37D7:2401`
+(usage `FFA0:0001`, 33-byte input/output buffers) as a **candidate**. Use
+`identify <index>` to read GetInfo. Only a checksum-valid, single-packet
+reply with device type `0x82` yields `Verified: Vader 5 Pro`. It then
+reports firmware and battery information and queries the active slot;
+an unanswered slot query does not invalidate the verified identity.
+Slot numbers are displayed as 1–4 with their configuration bank.
+With multiple controllers, select the current index from `list`.
+
+This phase enables identity diagnostics only. The ordinary bridge and motor
+commands skip/refuse this family before sending any APEX command.
+The diagnostic requests never switch slots, change routing or write lighting.
+
 ## Supported Controllers
 
 | Controller | Connection Modes | Hardware Verification Status | Special Features |
