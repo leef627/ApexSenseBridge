@@ -169,7 +169,7 @@ See the [changelog](CHANGELOG.md) for the development history and the
 
 ---
 
-## Vader 5 Pro identity diagnostics (phase 1)
+## Vader 5 Pro input and identity (experimental CLI)
 
 On Windows, `list` marks the unnumbered vendor collection at `37D7:2401`
 (usage `FFA0:0001`, 33-byte input/output buffers) as a **candidate**. Use
@@ -180,9 +180,14 @@ an unanswered slot query does not invalidate the verified identity.
 Slot numbers are displayed as 1–4 with their configuration bank.
 With multiple controllers, select the current index from `list`.
 
-This phase enables identity diagnostics only. The ordinary bridge and motor
-commands skip/refuse this family before sending any APEX command.
-The diagnostic requests never switch slots, change routing or write lighting.
+Use `vader-input --seconds 20 --stream` to read buttons, both analog triggers and
+six-axis motion from the verified vendor collection. Add `--virtual` to forward
+them to an isolated virtual DualSense; `--verify` reads its actual USB input reports
+back for diagnostics. Without a time limit, Ctrl+C closes the session. The engine
+reads the raw-data flag before enabling it and checks restoration on exit. The
+existing global bridge session must be stopped first. A silent stream ends the
+session. This stage does not enable Vader in Tray automation, forward feedback
+to its motors, switch profiles, change lighting or implement power-cycle recovery.
 
 ## Supported Controllers
 

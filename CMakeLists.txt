@@ -46,6 +46,7 @@ add_library(asb_core STATIC
     src/flydigi/Apex4WritePacing.cpp
     src/flydigi/Apex5Identity.cpp
     src/flydigi/Apex5Input.cpp
+    src/flydigi/Vader5Input.cpp
     src/flydigi/Vader5Pro.cpp
     src/flydigi/Apex5Protocol.cpp
     src/flydigi/Apex6BatteryRefresher.cpp
@@ -96,6 +97,7 @@ add_executable(ApexSenseBridge
     src/cli/CliApplication.cpp
     src/cli/CommandSupport.cpp
     src/cli/JsonSupport.cpp
+    src/cli/VaderInputCommand.cpp
     src/cli/DeviceCommands.cpp
     src/cli/VirtualDualSenseCommand.cpp
     src/cli/BridgeCommand.cpp

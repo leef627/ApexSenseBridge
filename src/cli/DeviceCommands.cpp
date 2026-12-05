@@ -402,7 +402,7 @@ static int identifyVader5(const asb::HidDeviceInfo& hid) {
             std::cout << "Active slot: " << (*slot % 4 + 1) << (*slot >= 4 ? " (Switch bank)" : " (standard bank)") << '\n';
         else std::cout << "Active slot: unknown (unexpected slot value)\n";
     } else std::cout << "Active slot: unavailable: " << error << '\n';
-    std::cout << "Capabilities: identity, battery status, read active slot; bridging disabled in phase 1.\n";
+    std::cout << "Capabilities: identity, battery status, read active slot, input and motion forwarding via vader-input.\n";
     return 0;
 }
 

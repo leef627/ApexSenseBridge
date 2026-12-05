@@ -292,7 +292,7 @@ bool Apex5Device::verifyIdentity(std::string& error,
         return false;
     }
     if (vader5::isProduct(info())) {
-        error = "37D7:2401 is a Vader protocol candidate; only list and identify are available.";
+        error = "37D7:2401 is a Vader protocol candidate; use identify or vader-input for this model.";
         return false;
     }
     identityUnanswered_ = false;

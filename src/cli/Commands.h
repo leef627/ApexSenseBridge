@@ -9,6 +9,7 @@ int commandInputStatus(int argc, char** argv);
 int commandBridgeTriggers(int argc, char** argv);
 int commandList();
 int commandDryRun();
+int commandVaderInput(int argc, char** argv);
 int commandIdentify(int argc, char** argv);
 int commandClear(int argc, char** argv);
 int commandTestRt(int argc, char** argv);

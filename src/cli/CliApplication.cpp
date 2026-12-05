@@ -55,6 +55,7 @@ void printUsage() {
         << "  list                         List APEX 4/5/6 vendor HID candidates\n"
         << "  diagnose [--all-hid] [--json]\n"
         << "                               Read-only HID interface diagnostic\n"
+        << "  vader-input [--virtual] [--seconds N] [--stream] [--verify]\n"
         << "  input-status [index] [--seconds N] [--json]\n"
         << "                               Validate the complete APEX input proxy source\n"
         << "  stop-active-sessions         Gracefully detach/restore an active bridge\n"
@@ -218,6 +219,7 @@ int run(int argc, char** argv) {
     if (command == "diagnose") {
         return commandDiagnose(argc, argv);
     }
+    if (command == "vader-input") return commandVaderInput(argc, argv);
     if (command == "input-status") {
         return commandInputStatus(argc, argv);
     }

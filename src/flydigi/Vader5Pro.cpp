@@ -28,7 +28,7 @@ bool isCandidate(const HidDeviceInfo& i) noexcept {
 bool query(platform::HidTransport& t, ReadCommand cmd, Frame& frame, Exchange& stats, std::string& error) {
     stats = {};
     if (!isCandidate(t.info())) { error = "Wrong HID collection for Vader 5 Pro"; return false; }
-    if (cmd != ReadCommand::Info && cmd != ReadCommand::ActiveSlot) {
+    if (cmd != ReadCommand::Info && cmd != ReadCommand::ActiveSlot && cmd != ReadCommand::Routing) {
         error = "Unsupported Vader read request";
         return false;
     }
