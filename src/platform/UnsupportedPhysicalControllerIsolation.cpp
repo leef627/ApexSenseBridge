@@ -15,6 +15,11 @@ bool TemporaryPhysicalControllerIsolation::activate(
     return false;
 }
 
+bool TemporaryPhysicalControllerIsolation::bindVerifiedController(
+    const HidDeviceInfo&, std::string_view, std::optional<std::uint8_t>, std::string& error,
+    const std::function<bool()>&) { error = "HidHide requires Windows"; return false; }
+bool TemporaryPhysicalControllerIsolation::releaseControllerSettings(std::string&, bool) noexcept { return true; }
+
 bool TemporaryPhysicalControllerIsolation::armApexInputTransportRestore(
     bool, bool, std::string& error) noexcept {
     error = "Apex input-transport recovery is only available on Windows.";

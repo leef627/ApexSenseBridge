@@ -260,6 +260,11 @@ public:
         pendingAudio_.reset();
     }
 
+    void setWaveformCapture(bool enabled, bool wide) noexcept override {
+        options_.captureAudioHapticsWaveform = enabled;
+        options_.captureAudioHapticsWaveform2k = wide;
+    }
+
     bool updateInput(const DualSenseInputState& state, std::string& error) override {
         if (!connected_.load(std::memory_order_acquire) || deviceHandle_ == 0 ||
             !setInputState_) {

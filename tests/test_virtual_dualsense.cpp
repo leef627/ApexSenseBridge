@@ -4,6 +4,7 @@
 
 #include "dualsense/DualSenseFeedback.h"
 #include "dualsense/DualSenseFirmware.h"
+#include "dualsense/PhysicalAttachment.h"
 #include "dualsense/DualSenseInput.h"
 #include "dualsense/VirtualDualSenseStartup.h"
 #include "dualsense/ViiperProtocol.h"
@@ -68,6 +69,31 @@ private:
     bool connected_ = false;
     FeedbackHandler handler_;
 };
+
+void testResidentControllerSwap() {
+    using namespace asb::dualsense;
+    ResidentFeedback feedback;
+    FakeVirtualDualSense backend;
+    std::string error;
+    assert(backend.open(error, {}));
+    unsigned first = 0, second = 0;
+    for (auto* calls : {&first, &second}) {
+        PhysicalAttachment attachment(backend, feedback);
+        assert(attachment.open(error, [calls](const DualSenseFeedback&) { ++*calls; }));
+        DualSenseInputState held{};
+        held.l2 = 255;
+        assert(attachment.updateInput(held, error));
+        feedback.route({});
+        attachment.close();
+        feedback.route({});
+        assert(backend.connected() && backend.lastInput == DualSenseInputState{});
+        assert(!attachment.updateInput(held, error));
+    }
+    assert(first == 1 && second == 1);
+    assert(backend.openCalls == 1 && backend.closeCalls == 0);
+    backend.close();
+    assert(!backend.connected());
+}
 
 void testVerifiedStartupRetriesReadinessFailure() {
     using namespace asb::dualsense;
@@ -656,6 +682,7 @@ void testBaselineTracksVanishedAndReappearedPaths() {
 } // namespace
 
 int main() {
+    testResidentControllerSwap();
     using namespace asb::dualsense;
 
     const auto neutral = buildNeutralViiperInput();

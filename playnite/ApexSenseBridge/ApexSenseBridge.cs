@@ -431,7 +431,7 @@ namespace ApexSenseBridge
                 settings.Settings.Apex4GyroStrengthPercent,
                 settings.Settings.Apex4GyroYawStrengthPercent,
                 settings.Settings.ZoneEmulation,
-                settings.Settings.LightbarBrightnessPercent);
+                settings.Settings.LightbarBrightnessPercent) + " --persistent";
         }
 
         private static string Mark(bool selected)

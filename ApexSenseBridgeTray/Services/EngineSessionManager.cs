@@ -194,6 +194,11 @@ namespace ApexSenseBridgeTray.Services
             if (activeSession.ProcessId != 0)
             {
                 lostToggled = SetControllerLost(ReportsLostController(status));
+                if (status.Phase == SessionPhase.Ready) {
+                    var liveModel = status.Message != null && status.Message.StartsWith("ASB_READY|")
+                        ? status.Message.Substring(10) : null;
+                    if (controller != liveModel) { controller = liveModel; lostToggled = true; }
+                }
                 return false;
             }
             SetControllerLost(false);
@@ -279,7 +284,7 @@ namespace ApexSenseBridgeTray.Services
                 {
                     if (client == null) return false;
                     var applied = client.ReadApplied();
-                    if (applied == null) return false;
+                    if (applied == null || applied.ControllerModel == 0) return false;
                     var model = applied.ControllerModel == 6 ? "apex6" : applied.ControllerModel == 4 ? "apex4" : "apex5";
                     var change = settings.BuildLiveTuning(gameTitle, model);
                     return change != null && client.Submit(change);
@@ -397,7 +402,7 @@ namespace ApexSenseBridgeTray.Services
                     return false;
                 }
 
-                var args = BuildArguments(profileName, settings, apexProfileSlot, gameTitle) +
+                var args = BuildArguments(profileName, settings, apexProfileSlot, gameTitle) + " --persistent" +
                     ControllerSelection.DeviceIndexArgument(settings != null ? settings.SelectedControllerKey : null);
                 RaiseLogMessage(string.Format("Starting bridge: {0} {1}", enginePath, args));
 

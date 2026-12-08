@@ -39,6 +39,12 @@ public:
                   std::optional<std::uint8_t> originalApexProfile,
                   std::string& error,
                   const std::function<bool()>& stopRequested = {});
+    // Share one visibility snapshot across physical attachments. Only the selected
+    // controller owns profile/routing recovery; other verified pads add game paths.
+    bool bindVerifiedController(const HidDeviceInfo&, std::string_view token,
+                                std::optional<std::uint8_t> originalSlot, std::string& error,
+                                const std::function<bool()>& stopped = {});
+    bool releaseControllerSettings(std::string& error, bool absent = false) noexcept;
     bool armApexInputTransportRestore(bool originalControllerData,
                                       bool originalRawData,
                                       std::string& error) noexcept;

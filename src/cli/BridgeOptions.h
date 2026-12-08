@@ -36,6 +36,7 @@ struct BridgeCommandOptions {
     std::filesystem::path viiperExecutable;
     asb::dualsense::VirtualDualSenseBackend virtualBackend =
         asb::dualsense::VirtualDualSenseBackend::Auto;
+    bool persistent = false;
     bool routeRumble = false;
     bool syncLightbar = false;
     // Upper limit for the synchronized lightbar; the saved profile brightness

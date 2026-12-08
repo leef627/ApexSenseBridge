@@ -43,6 +43,10 @@ ParseResult parse(std::initializer_list<std::string_view> arguments) {
 } // namespace
 
 int main() {
+    assert(!parse({}).options.persistent);
+    auto resident = parse({"--persistent", "--reattach-seconds", "0"});
+    assert(resident.succeeded && resident.options.persistent);
+    assert(!resident.options.duration);
     using Backend = asb::dualsense::VirtualDualSenseBackend;
     using Profile = asb::dualsense::TouchpadGestureProfile;
     using namespace std::chrono_literals;

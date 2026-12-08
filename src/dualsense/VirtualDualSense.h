@@ -55,6 +55,7 @@ public:
     virtual ~VirtualDualSense() = default;
     virtual bool open(std::string& error, FeedbackHandler handler = {}) = 0;
     virtual void close() noexcept = 0;
+    virtual void setWaveformCapture(bool, bool) noexcept {}
     virtual bool updateInput(const DualSenseInputState& state, std::string& error) = 0;
     [[nodiscard]] virtual bool connected() const noexcept = 0;
     virtual VirtualDualSenseStats stats() const = 0;

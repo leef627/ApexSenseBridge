@@ -1196,7 +1196,7 @@ bool deviceContainerId(HDEVINFO devices, SP_DEVINFO_DATA& info, GUID& container)
 
 bool apexGameDevicePaths(const HidDeviceInfo& apexInterface,
                          std::vector<std::wstring>& paths,
-                         std::string& error) {
+                         std::string& error, bool gameOnly = false) {
     const ScopedDeviceInfoSet devices(SetupDiGetClassDevsW(
         nullptr, nullptr, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT));
     if (devices.get() == INVALID_HANDLE_VALUE) {
@@ -1240,8 +1240,8 @@ bool apexGameDevicePaths(const HidDeviceInfo& apexInterface,
         apexInterface.vendorId, apexInterface.productId);
     bool foundHidGamepad = false;
     bool foundUsbGameInterface = false;
-    bool foundHidAuxiliaryInput = !apex4DInput;
-    bool foundUsbAuxiliaryInput = !apex4DInput;
+    bool foundHidAuxiliaryInput = !apex4DInput || gameOnly;
+    bool foundUsbAuxiliaryInput = !apex4DInput || gameOnly;
 
     for (DWORD index = 0;; ++index) {
         SP_DEVINFO_DATA info{};
@@ -1262,7 +1262,7 @@ bool apexGameDevicePaths(const HidDeviceInfo& apexInterface,
         // beside the virtual DualSense, producing mixed input and sticky aim.
         // MI_02/MI_03 remain visible so the bridge can keep using the vendor
         // input, FORCEADAPT and rumble transports.
-        const bool apex4AuxiliaryInput = apex4DInput &&
+        const bool apex4AuxiliaryInput = apex4DInput && !gameOnly &&
                                          normalized.find(L"&MI_01") != std::wstring::npos;
         const bool hidGamepad = normalized.starts_with(L"HID\\") &&
             (apex4DInput
@@ -1286,7 +1286,7 @@ bool apexGameDevicePaths(const HidDeviceInfo& apexInterface,
     }
     if (!foundHidGamepad || !foundUsbGameInterface ||
         !foundHidAuxiliaryInput || !foundUsbAuxiliaryInput) {
-        error = apex4DInput
+        error = apex4DInput && !gameOnly
             ? "Could not identify the complete APEX 4 MI_00 gamepad and MI_01 "
               "auxiliary-input HID/USB set; refusing to start with partial isolation."
             : "Could not identify both HID and USB game interfaces of the selected "
@@ -1654,6 +1654,7 @@ struct TemporaryPhysicalControllerIsolation::Impl {
     bool active = false;
     bool recovered = false;
     bool profileRecoveryArmed = false;
+    bool gameOnly = false;
 };
 
 TemporaryPhysicalControllerIsolation::TemporaryPhysicalControllerIsolation()
@@ -1735,9 +1736,9 @@ bool TemporaryPhysicalControllerIsolation::activate(
     }
 
     std::vector<std::wstring> apexPaths;
-    if (!apexGameDevicePaths(apexInterface, apexPaths, error)) return false;
+    if (!apexGameDevicePaths(apexInterface, apexPaths, error, impl_->gameOnly)) return false;
     std::vector<std::wstring> flydigiProxyPaths;
-    if (!flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
+    if (!impl_->gameOnly && !flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
     const auto executable = moduleFileName(error);
     if (executable.empty()) return false;
     const auto ntExecutable = imageNtPath(executable, error);
@@ -1757,7 +1758,9 @@ bool TemporaryPhysicalControllerIsolation::activate(
             temporaryWhitelist.push_back(service);
         }
     }
-    auto temporaryBlacklist = snapshot.originalBlacklist;
+    // A disabled user list can contain unrelated devices. Keep it in the
+    // recovery snapshot and activate only verified game interfaces while resident.
+    auto temporaryBlacklist = impl_->gameOnly ? std::vector<std::wstring>{} : snapshot.originalBlacklist;
     for (const auto& path : apexPaths) {
         if (!containsCaseInsensitive(temporaryBlacklist, path)) {
             temporaryBlacklist.push_back(path);
@@ -1842,6 +1845,79 @@ bool TemporaryPhysicalControllerIsolation::activate(
     return true;
 }
 
+bool TemporaryPhysicalControllerIsolation::bindVerifiedController(
+    const HidDeviceInfo& info, std::string_view token, std::optional<std::uint8_t> slot,
+    std::string& error, const std::function<bool()>& stopped) {
+    impl_->gameOnly = true;
+    if (!active()) return activate(info, token, slot, error, stopped);
+    if (!refreshTargets(info, error)) return false;
+    RecoverySnapshot snapshot{};
+    bool exists = false;
+    if (!readRecoverySnapshot(snapshot, exists, error)) return false;
+    if (!exists || snapshot.ownerProcessId != GetCurrentProcessId() ||
+        snapshot.phase != kPhaseConfigurationMayHaveChanged ||
+        snapshot.profileRestorePending || snapshot.inputTransportRestorePending) {
+        error = "Previous physical controller recovery is pending; will not retarget its snapshot.";
+        return false;
+    }
+    HKEY raw = nullptr;
+    const auto status = RegOpenKeyExW(HKEY_CURRENT_USER, kRecoveryKey, 0, KEY_SET_VALUE, &raw);
+    if (status != ERROR_SUCCESS) { error = windowsError("Opening physical recovery marker", status); return false; }
+    ScopedRegistryKey key(raw);
+    // Both pending bits are clear; arm only after every recovery target field is complete.
+    if (!setRecoveryRegistryString(key.get(), L"ApexVendorPath", info.path, error) ||
+        !setRecoveryRegistryString(key.get(), L"ApexContainerId", info.containerId, error) ||
+        !setRegistryDword(key.get(), L"ApexVendorId", info.vendorId, error) ||
+        !setRegistryDword(key.get(), L"ApexProductId", info.productId, error) ||
+        !setRegistryDword(key.get(), L"ApexUsagePage", info.usagePage, error)) return false;
+    if (slot && (!setRegistryDword(key.get(), L"OriginalProfileSlot", *slot, error) ||
+                 !setProfileRestorePending(true, error))) return false;
+    impl_->profileRecoveryArmed = slot.has_value();
+    return true;
+}
+
+bool TemporaryPhysicalControllerIsolation::releaseControllerSettings(std::string& error, bool absent) noexcept {
+    if (!active()) return true;
+    try {
+        RecoverySnapshot s{};
+        bool exists = false;
+        if (!readRecoverySnapshot(s, exists, error)) return false;
+        if (!exists || s.ownerProcessId != GetCurrentProcessId()) {
+            error = "Physical recovery marker ownership changed"; return false;
+        }
+        auto settings = apexSettings(s);
+        if (!settings.profilePending && !settings.inputTransportPending) return true;
+        auto settle = [&](RestoreOutcome outcome) {
+            return outcome == RestoreOutcome::Restored ||
+                   detail::defersApexRestore(detail::ApexRecoveryMode::OwnSessionControllerAbsent, outcome);
+        };
+        if (settings.profilePending) {
+            auto outcome = restorePendingApexProfile(settings, s.ownerProcessId, error);
+            if (outcome != RestoreOutcome::Restored && (!absent || !settle(outcome))) return false;
+            settings.profilePending = outcome != RestoreOutcome::Restored;
+        }
+        if (settings.inputTransportPending) {
+            auto outcome = restorePendingApexInputTransport(settings, s.ownerProcessId, error);
+            if (outcome != RestoreOutcome::Restored && (!absent || !settle(outcome))) return false;
+            settings.inputTransportPending = outcome != RestoreOutcome::Restored;
+        }
+        if (settings.profilePending || settings.inputTransportPending) {
+            std::string notice;
+            // The upstream deferred store holds one device. Never discard an existing claim.
+            bool replaceable = false;
+            auto saved = loadDeferredApexRestore(notice, replaceable);
+            if (!replaceable || !detail::mergeDeferredApexRestore(saved, settings)) {
+                error = "Deferred settings already belong to another controller"; return false;
+            }
+            if (!writeDeferredApexRestore(*saved, error) ||
+                !setProfileRestorePending(false, error) || !setInputTransportRestorePending(false, error))
+                return false;
+        }
+        impl_->profileRecoveryArmed = false;
+        return true;
+    } catch (...) { error = "Could not release controller settings"; return false; }
+}
+
 bool TemporaryPhysicalControllerIsolation::armApexInputTransportRestore(
     bool originalControllerData,
     bool originalRawData,
@@ -1878,9 +1954,9 @@ bool TemporaryPhysicalControllerIsolation::refreshTargets(
     if (!impl_ || !impl_->active) return true;
     try {
         std::vector<std::wstring> required;
-        if (!apexGameDevicePaths(apexInterface, required, error)) return false;
+        if (!apexGameDevicePaths(apexInterface, required, error, impl_->gameOnly)) return false;
         std::vector<std::wstring> flydigiProxyPaths;
-        if (!flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
+        if (!impl_->gameOnly && !flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
         required.insert(required.end(), flydigiProxyPaths.begin(),
                         flydigiProxyPaths.end());
 

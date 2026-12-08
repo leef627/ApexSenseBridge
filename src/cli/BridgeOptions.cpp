@@ -92,6 +92,8 @@ bool parseBridgeOptions(int argc, char** argv, BridgeCommandOptions& options,
                 error = "--seconds requires an integer from 1 to 86400.";
                 return false;
             }
+        } else if (value == "--persistent") {
+            options.persistent = true;
         } else if (value == "--reattach-seconds") {
             const auto rangeError = "--reattach-seconds requires an integer from 0 to " +
                                     std::to_string(kMaximumReattachWindow.count()) + ".";
@@ -391,7 +393,7 @@ bool parseBridgeOptions(int argc, char** argv, BridgeCommandOptions& options,
 
 std::string_view bridgeCommandUsage() noexcept {
     return "Usage: ApexSenseBridge bridge-triggers [index] [--seconds N] "
-           "[--reattach-seconds 0..3600] [--viiper PATH] [--virtual-backend auto|integrated|sidecar] "
+           "[--persistent] [--reattach-seconds 0..3600] [--viiper PATH] [--virtual-backend auto|integrated|sidecar] "
            "[--telemetry-json PATH] [--xinput-index 0..3] [--rumble] "
            "[--no-zone-emulation] [--sync-lightbar] [--lightbar-brightness 0..100] "
            "[--haptic-threshold 0..95] "
