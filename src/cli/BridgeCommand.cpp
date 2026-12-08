@@ -64,6 +64,8 @@ struct ResidentPad {
     asb::platform::VirtualDualSenseAudioEndpointProtection audio;
     asb::dualsense::VirtualDualSenseStartupResult ready;
     std::unique_ptr<asb::dualsense::VirtualDualSense> backend;
+    std::optional<asb::flydigi::Apex5Device> selectedDevice;
+    std::uint32_t nextChoiceId = 1;
     struct Feel {
         std::optional<unsigned> trigger, grip;
         bool muted = false, effectsOff = false;
@@ -1537,39 +1539,70 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     };
     publishTuning(0);
 
+    std::atomic_bool switchReady{false};
     std::jthread otherPads;
     if (resident) {
+        using Choice = asb::platform::VerifiedControllerChoice;
         const auto primary = device->info();
-        otherPads = std::jthread([&physicalIsolation, primary](std::stop_token stop) {
-            std::set<std::wstring> hidden;
+        const Choice active{resident->nextChoiceId++, apex4 ? 4U : apex5 ? 5U : 6U, primary.path};
+        otherPads = std::jthread([&, primary, active](std::stop_token stop) {
+            std::map<std::wstring, Choice> isolated;
             std::string previousError;
             while (!stop.stop_requested()) {
                 std::string why;
-                auto candidates = orderedCandidates(why);
+                const auto candidates = orderedCandidates(why);
+                if (!why.empty()) {
+                    asb::cli::sleepUnlessStopped(std::chrono::seconds(1), [&] { return stop.stop_requested(); });
+                    continue;
+                }
+                const auto requested = sessionTuning ? sessionTuning->takeControllerRequest() : 0;
+                std::vector<Choice> choices{active};
                 std::set<std::wstring> present;
                 for (const auto& candidate : candidates) {
                     if (stop.stop_requested()) break;
                     present.insert(candidate.path);
                     if (candidate.path == primary.path ||
-                        (!primary.containerId.empty() && candidate.containerId == primary.containerId) ||
-                        hidden.contains(candidate.path)) continue;
-                    auto pad = asb::flydigi::Apex5Device::open(candidate, why);
-                    if (!pad || !pad->verifyIdentity(why, [&] { return stop.stop_requested(); })) continue;
-                    if (physicalIsolation.refreshTargets(candidate, why)) {
-                        hidden.insert(candidate.path);
-                        std::cout << "Isolated additional physical " << pad->identity()->describe() << std::endl;
-                    } else if (why != previousError) {
-                        previousError = why;
-                        std::cerr << "Could not isolate additional controller: " << why << '\n';
+                        (!primary.containerId.empty() && candidate.containerId == primary.containerId)) continue;
+                    auto known = isolated.find(candidate.path);
+                    const bool selected = known != isolated.end() && known->second.id == requested;
+                    if (known == isolated.end() || selected) {
+                        auto pad = asb::flydigi::Apex5Device::open(candidate, why);
+                        if (!pad || !pad->verifyIdentity(why, [&] { return stop.stop_requested(); })) {
+                            isolated.erase(candidate.path);
+                            continue;
+                        }
+                        if (!physicalIsolation.refreshTargets(candidate, why)) {
+                            isolated.erase(candidate.path);
+                            if (why != previousError) {
+                                std::cerr << "Could not isolate additional controller: " << why << '\n';
+                                previousError = why;
+                            }
+                            continue;
+                        }
+                        if (selected) {
+                            // Transfer the verified open transport after the current attachment
+                            // has quiesced its feedback and restored its physical settings.
+                            resident->selectedDevice = std::move(pad);
+                            switchReady.store(true);
+                            return;
+                        }
+                        const auto& identity = *pad->identity();
+                        Choice choice{resident->nextChoiceId++,
+                                      identity.isApex4() ? 4U : identity.isApex5() ? 5U : 6U,
+                                      candidate.path};
+                        known = isolated.emplace(candidate.path, std::move(choice)).first;
+                        std::cout << "Isolated additional physical " << identity.describe() << std::endl;
                     }
+                    choices.push_back(known->second);
                 }
-                std::erase_if(hidden, [&](const auto& path){ return !present.contains(path); });
-                asb::cli::sleepUnlessStopped(std::chrono::seconds(1), [&]{return stop.stop_requested();});
+                std::erase_if(isolated, [&](const auto& entry) { return !present.contains(entry.first); });
+                if (sessionTuning) sessionTuning->publishControllers(active.id, choices);
+                asb::cli::sleepUnlessStopped(std::chrono::seconds(1), [&] { return stop.stop_requested(); });
             }
         });
     }
 
-    while (!hostStopped() && !g_stopRequested.load(std::memory_order_relaxed) &&
+    while (!switchReady.load() && !hostStopped() && !g_stopRequested.load(std::memory_order_relaxed) &&
            !globalSessionStop->stopRequested() &&
            (!sessionControl || !sessionControl->stopRequested())) {
         if (sessionTuning) {
@@ -1848,6 +1881,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         std::string ignored;
         virtualDualSense->updateInput({}, ignored);
         otherPads.join();
+        if (sessionTuning) sessionTuning->publishControllers(0, {});
     }
     const auto runtimeMilliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
@@ -2657,7 +2691,12 @@ int commandBridgeTriggers(int argc, char** argv) {
             auto opened = asb::flydigi::Apex5Device::open(candidates[i], error);
             if (opened && opened->verifyIdentity(error, stopped)) device = std::move(opened);
         };
-        if (preferred && *preferred < candidates.size()) tryCandidate(*preferred);
+        if (host.selectedDevice) {
+            device = std::move(host.selectedDevice);
+            host.selectedDevice.reset();
+        } else if (preferred && *preferred < candidates.size()) {
+            tryCandidate(*preferred);
+        }
         for (std::size_t i=0; !device && !stopped() && i<candidates.size(); ++i)
             if (!preferred || i != *preferred) tryCandidate(i);
         if (device && !stopped()) {
@@ -2673,7 +2712,8 @@ int commandBridgeTriggers(int argc, char** argv) {
             if (!waiting()) return failSession(7,error);
             if (result) std::cerr << "Physical attachment ended (code " << result << "); waiting to attach again.\n";
         }
-        asb::cli::sleepUnlessStopped(std::chrono::milliseconds(750),stopped);
+        if (!host.selectedDevice)
+            asb::cli::sleepUnlessStopped(std::chrono::milliseconds(750), stopped);
     }
     host.backend->close();
     if (host.isolation.active() && !host.isolation.restore(error, true))

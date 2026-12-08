@@ -152,6 +152,20 @@ void testRoundTrip() {
     tuning->publishApplied(applied);
     assert(block->applied.sequence == firstSequence + 2U);
 
+    auto* pickerView = static_cast<std::uint32_t*>(
+        MapViewOfFile(clientMapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0));
+    assert(pickerView);
+    auto* picker = pickerView + kSessionTuningBlockSize / sizeof(std::uint32_t);
+    assert(picker[0] == 0); // Legacy and nonresident sessions keep selection disabled.
+    tuning->publishControllers(21, {{21, 6, L"pad-A"}, {22, 5, L"pad-B"}});
+    assert(picker[0] == 0x314B4350 && picker[3] == 21 && (picker[2] & 1U) == 0);
+    assert(std::wstring_view(reinterpret_cast<const wchar_t*>(picker + 5), picker[4]) ==
+           L"21\t6\tpad-A\n22\t5\tpad-B\n");
+    std::atomic_ref(picker[1]).store(22);
+    assert(tuning->takeControllerRequest() == 22 && tuning->takeControllerRequest() == 0);
+    tuning->publishControllers(0, {});
+    assert(picker[3] == 0 && picker[4] == 0);
+    UnmapViewOfFile(pickerView);
     UnmapViewOfFile(block);
     CloseHandle(clientMapping);
     tuning.reset();

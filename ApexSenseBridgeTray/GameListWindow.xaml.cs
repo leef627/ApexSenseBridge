@@ -1387,12 +1387,32 @@ namespace ApexSenseBridgeTray
             if (list.Count < 2) return;
             var current = controllerDetection.SelectedController;
             string currentKey = current != null ? current.Key : null;
-            var picker = new ControllerPickerWindow(list, currentKey, !BridgeInUse()) { Owner = this };
+            var session = BridgeSession.ReadActiveSession();
+            var roster = session != null && session.Phase == SessionPhase.Ready
+                ? SessionControllerRoster.Read(session.Token) : null;
+            if (roster != null)
+            {
+                list = roster.Choices.Select(c => new DetectedController { Key = c.Path, Model = c.Model }).ToList();
+                if (list.Count == 0) return;
+                var active = roster.Choices.Find(c => c.Id == roster.ActiveId);
+                currentKey = active != null ? active.Path : null;
+            }
+            var picker = new ControllerPickerWindow(list, currentKey, roster != null || !BridgeInUse()) { Owner = this };
             if (picker.ShowDialog() != true || picker.SelectedKey == null) return;
             if (string.Equals(picker.SelectedKey, currentKey, StringComparison.Ordinal)) return;
+            if (roster != null)
+            {
+                var target = roster.Choices.Find(c => c.Path == picker.SelectedKey);
+                if (!SessionControllerRoster.Request(session.Token, target))
+                {
+                    MessageBox.Show(this, LocalizationManager.Get("Loc_ControllerPickerNotResponding"));
+                    return;
+                }
+            }
+            else if (BridgeInUse()) return;
             settings.SelectedControllerKey = picker.SelectedKey;
             settings.Save();
-            controllerDetection.Select(picker.SelectedKey);
+            controllerDetection.Select(picker.SelectedKey, publishModel: roster == null);
         }
 
         private void UpdateDashboardStatus()

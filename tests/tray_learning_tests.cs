@@ -65,6 +65,7 @@ internal static class TrayLearningTests
             TestControllerCalibrations();
             TestLiveTuningResolution();
             TestSessionTuningClientProtocol();
+            TestSessionControllerPicker();
             TestWidgetControlService();
             TestWidgetControlServer();
             TestWidgetPackageLocator();
@@ -1912,6 +1913,33 @@ internal static class TrayLearningTests
                 "Live tuning claimed success without an active Tray session.");
         }
         finally { manager.Dispose(); }
+    }
+
+    private static void TestSessionControllerPicker()
+    {
+        var token = Guid.NewGuid().ToString("N");
+        Assert(SessionControllerRoster.Read(token) == null, "Missing controller picker mapping.");
+        using (var mapping = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(SessionTuningClient.MappingName(token), 128 + 20 + 65536))
+        using (var view = mapping.CreateViewAccessor())
+        {
+            Assert(SessionControllerRoster.Read(token) == null, "A legacy session must keep the picker locked.");
+            view.Write(128, 0x314B4350u);
+            var data = System.Text.Encoding.Unicode.GetBytes("11\t5\tpad-A\n42\t5\tpad-B\n");
+            view.Write(136, 2u);
+            view.Write(140, 42u);
+            view.Write(144, (uint)(data.Length / 2));
+            view.WriteArray(148, data, 0, data.Length);
+            var roster = SessionControllerRoster.Read(token);
+            Assert(roster.ActiveId == 42 && roster.Choices.Count == 2, "Active identity from engine.");
+            var target = roster.Choices[0];
+            Assert(target.Model == "apex5" && target.Path == "pad-A" && SessionControllerRoster.Request(token, target)
+                && view.ReadUInt32(132) == 11u, "Two equal models must remain individually selectable.");
+            view.Write(136, 3u);
+            Assert(SessionControllerRoster.Read(token) == null, "Do not read a torn roster.");
+            view.Write(144, 0u);
+            view.Write(136, 4u);
+            Assert(!SessionControllerRoster.Request(token, target), "Do not apply a stale picker row.");
+        }
     }
 
     private static void TestSessionTuningClientProtocol()

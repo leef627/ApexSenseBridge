@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace asb::platform {
 
@@ -77,12 +78,21 @@ struct SessionTuningChange {
     const SessionTuningRequest& request,
     const SessionTuningLimits& limits) noexcept;
 
+struct VerifiedControllerChoice {
+    std::uint32_t id;
+    std::uint32_t model;
+    std::wstring path;
+};
+
 class SessionTuning {
 public:
     virtual ~SessionTuning() = default;
 
     [[nodiscard]] virtual bool poll(SessionTuningRequest& request) noexcept = 0;
     virtual void publishApplied(const SessionTuningApplied& applied) noexcept = 0;
+    virtual void publishControllers(std::uint32_t activeId,
+                                    const std::vector<VerifiedControllerChoice>& choices) = 0;
+    virtual std::uint32_t takeControllerRequest() noexcept = 0;
 };
 
 [[nodiscard]] std::unique_ptr<SessionTuning> createSessionTuning(
