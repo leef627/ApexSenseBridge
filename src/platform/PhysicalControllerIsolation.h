@@ -51,6 +51,7 @@ public:
     bool confirmApexProfileRestored(std::string& error) noexcept;
     bool refreshTargets(const HidDeviceInfo& apexInterface,
                         std::string& error) noexcept;
+    bool verifyRetainedTargets(std::string& result);
     bool restore(std::string& error, bool controllerAbsent = false) noexcept;
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] bool recoveredStaleIsolation() const noexcept;
@@ -158,6 +159,11 @@ inline constexpr std::wstring_view kDeferredApexRestoreRegistryKey =
 [[nodiscard]] std::optional<std::vector<std::wstring>> mergeMissingIsolationTargets(
     const std::vector<std::wstring>& current,
     const std::vector<std::wstring>& required);
+
+// A session may re-enable its own cloak only for the remembered APEX devices.
+enum class RetentionAction { CheckList, Reenable, Conflict };
+RetentionAction retentionAction(bool active, bool inverse, bool sameAllowlist,
+    const std::vector<std::wstring>& current, const std::vector<std::wstring>& retained);
 
 // HidHide's control device accepts one client at a time, so another
 // application that configures HidHide (DSX, DS4Windows, the HidHide

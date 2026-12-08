@@ -30,6 +30,10 @@ bool TemporaryPhysicalControllerIsolation::confirmApexProfileRestored(
     std::string&) noexcept { return true; }
 bool TemporaryPhysicalControllerIsolation::refreshTargets(
     const HidDeviceInfo&, std::string&) noexcept { return true; }
+bool TemporaryPhysicalControllerIsolation::verifyRetainedTargets(std::string& result) {
+    result = "Physical controller isolation is only available on Windows.";
+    return false;
+}
 bool TemporaryPhysicalControllerIsolation::restore(std::string&, bool) noexcept { return true; }
 bool TemporaryPhysicalControllerIsolation::active() const noexcept { return false; }
 bool TemporaryPhysicalControllerIsolation::recoveredStaleIsolation() const noexcept { return false; }

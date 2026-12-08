@@ -2,14 +2,54 @@
 #undef NDEBUG
 #endif
 
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "platform/PhysicalControllerIsolation.h"
+#include "platform/SessionControl.h"
+#include <thread>
 
 #include <cassert>
 #include <optional>
 #include <string>
 #include <vector>
 
+// Redirect HKCU for this process so a regression cannot touch a real marker.
+void testLateWatchdogAndConcurrentRecovery() {
+    using namespace asb::platform;
+    const auto path = L"Software\\ApexSenseBridge-IsolationTest-" + std::to_wstring(GetCurrentProcessId());
+    HKEY root = nullptr, marker = nullptr;
+    assert(RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, REG_OPTION_VOLATILE,
+                           KEY_ALL_ACCESS, nullptr, &root, nullptr) == ERROR_SUCCESS);
+    assert(RegOverridePredefKey(HKEY_CURRENT_USER, root) == ERROR_SUCCESS);
+    assert(RegCreateKeyExW(root, detail::kRecoveryRegistryKey.data(), 0, nullptr, REG_OPTION_VOLATILE,
+                           KEY_ALL_ACCESS, nullptr, &marker, nullptr) == ERROR_SUCCESS);
+    const DWORD newerOwner = GetCurrentProcessId();
+    assert(RegSetValueExW(marker, L"OwnerProcessId", 0, REG_DWORD,
+        reinterpret_cast<const BYTE*>(&newerOwner), sizeof(newerOwner)) == ERROR_SUCCESS);
+    std::string error;
+    assert(TemporaryPhysicalControllerIsolation::watchAndRecover(0, {}, error) == 0);
+    // Owner zero cannot be a running process. The obsolete watchdog skipped
+    // the newer marker, without even attempting to parse its recovery payload.
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, kSessionOwnerMutexName);
+    assert(mutex);
+    const auto wait = WaitForSingleObject(mutex, 0);
+    assert(wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED || wait == WAIT_TIMEOUT);
+    std::thread helper([&] {
+        ControllerRecoveryReport report;
+        assert(!TemporaryPhysicalControllerIsolation::recoverPending(report, error));
+        assert(!report.visibilityRestored && error.find("owns controller isolation") != std::string::npos);
+    });
+    helper.join();
+    if (wait != WAIT_TIMEOUT) ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    assert(RegOverridePredefKey(HKEY_CURRENT_USER, nullptr) == ERROR_SUCCESS);
+    RegCloseKey(marker);
+    RegCloseKey(root);
+    assert(RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str()) == ERROR_SUCCESS);
+}
+
 int main() {
+    testLateWatchdogAndConcurrentRecovery();
     using asb::platform::detail::matchesFlydigiSpaceStationInstall;
     using asb::platform::detail::matchesFlydigiVirtualGamepadTopology;
     using asb::platform::detail::matchesFlydigiVirtualGamepadRoot;
@@ -307,6 +347,27 @@ int main() {
         L"HID\\VID_37D7&PID_2501&IG_00\\7&1A2B3C4D&0&0000",
         L"USB\\VID_37D7&PID_2501&MI_00\\6&5E6F7A8B&0&0000",
         L"ROOT\\GENITECH_VIRTUAL_GAMEPAD_DEVICE\\0000"};
+    using asb::platform::detail::retentionAction;
+    using asb::platform::detail::RetentionAction;
+    Targets pinned{hidden[0], hidden[1]};
+    assert(retentionAction(true, false, true, {}, pinned) == RetentionAction::CheckList);
+    assert(retentionAction(false, false, true, {hidden[0]}, pinned) == RetentionAction::Reenable);
+    assert(retentionAction(false, false, true, hidden, pinned) == RetentionAction::Conflict);
+    assert(retentionAction(false, true, true, {}, pinned) == RetentionAction::Conflict);
+    assert(retentionAction(false, false, false, {}, pinned) == RetentionAction::Conflict);
+    assert(retentionAction(false, false, true, {}, {}) == RetentionAction::Conflict);
+    auto offlineRepair = mergeMissingIsolationTargets({hidden[0], L"foreign"}, pinned);
+    assert(offlineRepair && (*offlineRepair == Targets{hidden[0], L"foreign", hidden[1]}));
+
+    // Two physical interfaces plus the verified proxy root survive a period
+    // with no proxy child; the returning proxy collection extends the lease.
+    const Targets withProxy = hidden;
+    assert(retentionAction(false, false, true, {hidden[2]}, withProxy) == RetentionAction::Reenable);
+    auto repaired = mergeMissingIsolationTargets(pinned, withProxy);
+    assert(repaired && *repaired == withProxy);
+    auto withChild = mergeMissingIsolationTargets(withProxy, {hidden[2], L"HID\\proxy-child"});
+    assert(withChild && withChild->size() == 4 && withChild->back() == L"HID\\proxy-child");
+    assert(!mergeMissingIsolationTargets(*withChild, withProxy));
     assert(!mergeMissingIsolationTargets(hidden, hidden));
     assert(!mergeMissingIsolationTargets(
         hidden, {L"usb\\vid_37d7&pid_2501&mi_00\\6&5e6f7a8b&0&0000"}));

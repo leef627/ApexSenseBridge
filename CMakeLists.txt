@@ -563,8 +563,11 @@ if(BUILD_TESTING)
                          -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_trigger_position_capture_analysis.ps1)
         add_executable(ApexSenseBridgeSessionControlWindowsTests
             tests/test_session_control.cpp
+            src/platform/SessionControl.cpp
+            src/platform/windows/WindowsSessionControl.cpp
         )
-        target_link_libraries(ApexSenseBridgeSessionControlWindowsTests PRIVATE asb_core)
+        target_include_directories(ApexSenseBridgeSessionControlWindowsTests PRIVATE src)
+        target_compile_definitions(ApexSenseBridgeSessionControlWindowsTests PRIVATE ASB_SESSION_CONTROL_TEST)
         if(MSVC)
             target_compile_options(ApexSenseBridgeSessionControlWindowsTests PRIVATE /W4 /permissive- /EHsc)
         else()

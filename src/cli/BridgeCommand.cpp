@@ -241,6 +241,14 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
             return failSession(11, error);
         }
     }
+    if (resident) {
+        std::string report;
+        if (!resident->isolation.verifyRetainedTargets(report)) {
+            std::cerr << "hidkeep attaching ERROR " << report << std::endl;
+            return failSession(11, report);
+        }
+        std::cout << "hidkeep attaching " << report << std::endl;
+    }
     if (!deferredApexNotice.empty()) std::cout << deferredApexNotice << '\n';
 
     std::optional<asb::flydigi::ProfileStatus> originalProfile;
@@ -2659,6 +2667,28 @@ int commandBridgeTriggers(int argc, char** argv) {
     if (host.audio.captured() && !host.audio.protectAfterVirtualDualSenseStart(
             std::chrono::milliseconds(2000), audioError, true))
         std::cerr << "Default audio protection: " << audioError << '\n';
+    auto nextIsolationCheck = Clock::time_point::min();
+    bool retainedVerified = false;
+    std::string lastIsolationReport;
+    auto checkWaitingIsolation = [&]() {
+        if (!host.isolation.active()) return true;
+        if (Clock::now() < nextIsolationCheck) return retainedVerified;
+        std::string report;
+        retainedVerified = host.isolation.verifyRetainedTargets(report);
+        // Poll continuously while waiting, but only log transitions and repairs.
+        const auto message = (retainedVerified ? std::string() : std::string("ERROR ")) + report;
+        if (message != lastIsolationReport) {
+            std::cout << "hidkeep waiting " << message << std::endl;
+            lastIsolationReport = message;
+        }
+        if (sessionControl) {
+            using P = asb::platform::SessionProgress;
+            if (retainedVerified) sessionControl->markProgress(P::IsolationVerified);
+            else sessionControl->clearProgress(P::IsolationVerified);
+        }
+        nextIsolationCheck = Clock::now() + std::chrono::seconds(2);
+        return retainedVerified;
+    };
     auto waiting = [&]() {
         if (!host.backend->updateInput({}, error)) return false;
         if (sessionTuning) sessionTuning->publishApplied({});
@@ -2674,6 +2704,9 @@ int commandBridgeTriggers(int argc, char** argv) {
                                          "Waiting for a physical controller", error) ||
                 !sessionControl->signalReady(error)) return false;
         }
+        lastIsolationReport.clear();
+        nextIsolationCheck = Clock::time_point::min();
+        (void)checkWaitingIsolation();
         std::cout << "Persistent virtual DualSense ready; waiting for a physical controller." << std::endl;
         return true;
     };
@@ -2682,6 +2715,10 @@ int commandBridgeTriggers(int argc, char** argv) {
     std::map<std::wstring, Clock::time_point> retryAfter;
     while (!stopped()) {
         if (!host.backend->connected()) return failSession(7,"Persistent virtual DualSense disconnected");
+        if (!checkWaitingIsolation()) {
+            asb::cli::sleepUnlessStopped(std::chrono::milliseconds(250), stopped);
+            continue;
+        }
         const auto candidates = orderedCandidates(error);
         std::optional<asb::flydigi::Apex5Device> device;
         // Try the initial selection first; allow another verified model when it is absent.
@@ -2716,8 +2753,11 @@ int commandBridgeTriggers(int argc, char** argv) {
             asb::cli::sleepUnlessStopped(std::chrono::milliseconds(750), stopped);
     }
     host.backend->close();
-    if (host.isolation.active() && !host.isolation.restore(error, true))
-        return failSession(11, "Cannot restore HidHide settings: " + error);
+    if (host.isolation.active()) {
+        if (!host.isolation.restore(error, true))
+            return failSession(11, "Cannot restore HidHide settings: " + error);
+        std::cout << "hidkeep session ended; original configuration restored" << std::endl;
+    }
     if (sessionControl && !sessionControl->publish(asb::platform::SessionPhase::Stopped, 0,
         "Activation ended; virtual DualSense removed.", error)) return 13;
     return 0;

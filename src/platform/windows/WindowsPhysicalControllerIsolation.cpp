@@ -1639,6 +1639,15 @@ bool recoverPendingImpl(detail::ApexRecoveryMode mode,
         report.visibilityRestored = false;
         return false;
     }
+    // An inactive/partly initialized isolation guard must never restore a snapshot
+    // left by another owner, even if its destructor finds the registry key.
+    if (exists && (mode == detail::ApexRecoveryMode::OwnSession ||
+                   mode == detail::ApexRecoveryMode::OwnSessionControllerAbsent) &&
+        snapshot.ownerProcessId != GetCurrentProcessId()) {
+        error = "Cannot restore a controller isolation snapshot owned by another session.";
+        report.visibilityRestored = false;
+        return false;
+    }
     bool deferredNow = false;
     const bool recovered =
         !exists || recoverSnapshot(snapshot, mode, report, deferredNow, error);
@@ -1648,6 +1657,35 @@ bool recoverPendingImpl(detail::ApexRecoveryMode mode,
     return recovered;
 }
 
+// Serialize stale recovery with an engine starting, running, or stopping. The
+// engine's startup call is on the owning thread; Windows mutexes are recursive.
+bool recoverPreviousOwner(std::optional<DWORD> watchdogOwner, ControllerRecoveryReport& report,
+                          std::string& error) {
+    report = {};
+    ScopedHandle mutex(CreateMutexW(nullptr, FALSE, kSessionOwnerMutexName));
+    if (!mutex.valid()) {
+        error = windowsError("Opening session mutex for HidHide recovery", GetLastError());
+        return false;
+    }
+    const DWORD wait = WaitForSingleObject(mutex.get(), 250);
+    if (wait == WAIT_TIMEOUT) {
+        if (watchdogOwner && !recoveryMarkerOwnedBy(*watchdogOwner)) return true;
+        error = "Another bridge session owns controller isolation; recovery deferred.";
+        report.visibilityRestored = false;
+        return false;
+    }
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+        error = windowsError("Acquiring session mutex for HidHide recovery", GetLastError());
+        return false;
+    }
+    struct Unlock {
+        HANDLE mutex;
+        ~Unlock() { ReleaseMutex(mutex); }
+    } unlock{mutex.get()};
+    if (watchdogOwner && !recoveryMarkerOwnedBy(*watchdogOwner)) return true;
+    return recoverPendingImpl(detail::ApexRecoveryMode::StaleSession, report, error);
+}
+
 } // namespace
 
 struct TemporaryPhysicalControllerIsolation::Impl {
@@ -1655,6 +1693,10 @@ struct TemporaryPhysicalControllerIsolation::Impl {
     bool recovered = false;
     bool profileRecoveryArmed = false;
     bool gameOnly = false;
+    std::vector<std::wstring> retainedTargets;
+    std::size_t lastVerifiedPhysicalIds = 0;
+    std::vector<std::wstring> lastVerifiedProxyIds;
+    std::vector<std::wstring> sessionAllowlist;
 };
 
 TemporaryPhysicalControllerIsolation::TemporaryPhysicalControllerIsolation()
@@ -1738,7 +1780,7 @@ bool TemporaryPhysicalControllerIsolation::activate(
     std::vector<std::wstring> apexPaths;
     if (!apexGameDevicePaths(apexInterface, apexPaths, error, impl_->gameOnly)) return false;
     std::vector<std::wstring> flydigiProxyPaths;
-    if (!impl_->gameOnly && !flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
+    if (!flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
     const auto executable = moduleFileName(error);
     if (executable.empty()) return false;
     const auto ntExecutable = imageNtPath(executable, error);
@@ -1840,6 +1882,14 @@ bool TemporaryPhysicalControllerIsolation::activate(
         return false;
     }
 
+    if (impl_->gameOnly) {
+        // Resident activation starts with an empty temporary blacklist and adds
+        // only verified physical APEX and Space Station proxy targets.
+        impl_->lastVerifiedPhysicalIds = apexPaths.size();
+        impl_->retainedTargets = std::move(temporaryBlacklist);
+        impl_->lastVerifiedProxyIds = std::move(flydigiProxyPaths);
+        impl_->sessionAllowlist = temporaryWhitelist;
+    }
     impl_->active = true;
     impl_->profileRecoveryArmed = originalApexProfile.has_value();
     return true;
@@ -1955,8 +2005,9 @@ bool TemporaryPhysicalControllerIsolation::refreshTargets(
     try {
         std::vector<std::wstring> required;
         if (!apexGameDevicePaths(apexInterface, required, error, impl_->gameOnly)) return false;
+        const auto physicalIds = required.size();
         std::vector<std::wstring> flydigiProxyPaths;
-        if (!impl_->gameOnly && !flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
+        if (!flydigiVirtualGamepadPaths(flydigiProxyPaths, error)) return false;
         required.insert(required.end(), flydigiProxyPaths.begin(),
                         flydigiProxyPaths.end());
 
@@ -1993,8 +2044,23 @@ bool TemporaryPhysicalControllerIsolation::refreshTargets(
             return false;
         }
 
+        // Keep both physical and verified Space Station IDs across unplug.
+        // A later refresh may discover new children under the same verified bus.
+        if (impl_->gameOnly) {
+            if (auto all = detail::mergeMissingIsolationTargets(impl_->retainedTargets, required))
+                required = std::move(*all);
+            else
+                required = impl_->retainedTargets;
+        }
         const auto merged = detail::mergeMissingIsolationTargets(blacklist, required);
-        if (!merged) return true;
+        if (!merged) {
+            if (impl_->gameOnly) {
+                impl_->retainedTargets = std::move(required);
+                impl_->lastVerifiedPhysicalIds = physicalIds;
+                impl_->lastVerifiedProxyIds = std::move(flydigiProxyPaths);
+            }
+            return true;
+        }
         if (!setList(device.get(), kIoctlSetBlacklist, *merged, "device list",
                      error)) {
             return false;
@@ -2021,11 +2087,78 @@ bool TemporaryPhysicalControllerIsolation::refreshTargets(
                     "targets; the reconnected controller may be visible to games.";
             return false;
         }
+        if (impl_->gameOnly) {
+            impl_->retainedTargets = std::move(required);
+            impl_->lastVerifiedPhysicalIds = physicalIds;
+            impl_->lastVerifiedProxyIds = std::move(flydigiProxyPaths);
+        }
         return true;
     } catch (...) {
         error = "Unexpected failure while refreshing the controller isolation targets.";
         return false;
     }
+}
+
+detail::RetentionAction detail::retentionAction(bool active, bool inverse, bool sameAllowlist,
+    const std::vector<std::wstring>& current, const std::vector<std::wstring>& retained) {
+    if (inverse || !sameAllowlist || retained.empty()) return RetentionAction::Conflict;
+    if (active) return RetentionAction::CheckList;
+    // Turning on a disabled blacklist also activates every foreign entry on it.
+    return mergeMissingIsolationTargets(retained, current)
+        ? RetentionAction::Conflict : RetentionAction::Reenable;
+}
+
+bool TemporaryPhysicalControllerIsolation::verifyRetainedTargets(std::string& result) {
+    if (!impl_->active || !impl_->gameOnly) { result = "unarmed"; return false; }
+    RecoverySnapshot owner{};
+    bool exists = false;
+    if (!readRecoverySnapshot(owner, exists, result)) return false;
+    if (!exists || owner.ownerProcessId != GetCurrentProcessId() ||
+        owner.phase != kPhaseConfigurationMayHaveChanged) {
+        result = "recovery marker ownership changed"; return false;
+    }
+    ScopedHandle device;
+    if (!openHidHide(device, result, std::chrono::milliseconds(0))) return false;
+    std::vector<std::wstring> hidden, allowed;
+    bool active = false, inverse = false;
+    const auto read = [&] {
+        hidden.clear(); allowed.clear();
+        return getBoolean(device.get(), kIoctlGetActive, active, "cloak", result) &&
+               getBoolean(device.get(), kIoctlGetInverse, inverse, "inverse", result) &&
+               getList(device.get(), kIoctlGetBlacklist, hidden, "device list", result) &&
+               getList(device.get(), kIoctlGetWhitelist, allowed, "application list", result);
+    };
+    const auto& expected = impl_->retainedTargets;
+    auto sameAllowlist = [&] {
+        return !detail::mergeMissingIsolationTargets(allowed, impl_->sessionAllowlist) &&
+               !detail::mergeMissingIsolationTargets(impl_->sessionAllowlist, allowed);
+    };
+    if (!read()) return false;
+    const auto action = detail::retentionAction(active, inverse, sameAllowlist(), hidden, expected);
+    if (action == detail::RetentionAction::Conflict) {
+        result = "configuration changed outside this session; cloak=" + std::to_string(active) +
+                 " inverse=" + std::to_string(inverse);
+        return false;
+    }
+    auto merged = detail::mergeMissingIsolationTargets(hidden, expected);
+    const auto added = merged ? merged->size() - hidden.size() : 0;
+    const bool reenable = action == detail::RetentionAction::Reenable;
+    if (merged && !setList(device.get(), kIoctlSetBlacklist, *merged, "retained APEX IDs", result)) return false;
+    if (reenable && !setBoolean(device.get(), kIoctlSetActive, true, "session cloak", result)) return false;
+    if ((merged || reenable) && !read()) return false;
+    if (!active || inverse || !sameAllowlist() || detail::mergeMissingIsolationTargets(hidden, expected)) {
+        result = "driver did not retain session isolation"; return false;
+    }
+    result = "cloak=1 inverse=0 retained=" + std::to_string(expected.size()) +
+             " physical_ids=" + std::to_string(impl_->lastVerifiedPhysicalIds) +
+             " verified_proxy_ids=" + std::to_string(impl_->lastVerifiedProxyIds.size()) +
+             " proxy_roots=" + std::to_string(std::count_if(impl_->lastVerifiedProxyIds.begin(),
+                 impl_->lastVerifiedProxyIds.end(), [](const auto& id) {
+                     return startsWithCaseInsensitive(id, kGenitechVirtualGamepadRoot);
+                 })) +
+             " restored_ids=" + std::to_string(added) +
+             " reenabled=" + std::to_string(reenable);
+    return true;
 }
 
 bool TemporaryPhysicalControllerIsolation::restore(std::string& error,
@@ -2043,6 +2176,8 @@ bool TemporaryPhysicalControllerIsolation::restore(std::string& error,
         error = "Unexpected failure while restoring physical controller visibility.";
         return false;
     }
+    impl_->retainedTargets.clear();
+    impl_->sessionAllowlist.clear();
     impl_->active = false;
     impl_->profileRecoveryArmed = false;
     return true;
@@ -2059,7 +2194,7 @@ bool TemporaryPhysicalControllerIsolation::recoveredStaleIsolation() const noexc
 bool TemporaryPhysicalControllerIsolation::recoverPending(
     ControllerRecoveryReport& report, std::string& error) noexcept {
     try {
-        return recoverPendingImpl(detail::ApexRecoveryMode::StaleSession, report, error);
+        return recoverPreviousOwner(std::nullopt, report, error);
     } catch (...) {
         report.recovered = false;
         report.visibilityRestored = false;
@@ -2147,14 +2282,25 @@ int TemporaryPhysicalControllerIsolation::watchAndRecover(
     // An unexpected engine exit must remain fail-closed while its Playnite
     // game session is active. Normal shutdown has already signalled this event,
     // so it passes through without adding latency.
-    if (playniteStopEvent.valid() &&
-        WaitForSingleObject(playniteStopEvent.get(), INFINITE) != WAIT_OBJECT_0) {
-        error = windowsError("Waiting for the Playnite game to stop", GetLastError());
-        return 1;
+    while (playniteStopEvent.valid()) {
+        // A normal stop may come through the global stop event rather than
+        // the launcher's event. Once our snapshot is gone there is no work left.
+        if (!recoveryMarkerOwnedBy(ownerProcessId)) return 0;
+        const auto wait = WaitForSingleObject(playniteStopEvent.get(), 2000);
+        if (wait == WAIT_OBJECT_0) break;
+        if (wait != WAIT_TIMEOUT) {
+            error = windowsError("Waiting for the Playnite game to stop", GetLastError());
+            return 1;
+        }
     }
 
     ControllerRecoveryReport report;
-    return recoverPending(report, error) ? 0 : 2;
+    try {
+        return recoverPreviousOwner(ownerProcessId, report, error) ? 0 : 2;
+    } catch (...) {
+        error = "Unexpected failure during watchdog recovery.";
+        return 2;
+    }
 }
 
 namespace detail {
