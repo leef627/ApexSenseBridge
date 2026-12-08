@@ -390,6 +390,11 @@ session. The bridge hides its physical game interfaces and the verified Flydigi 
 Station gamepad bus and proxies. Additional verified APEX devices join the hide list.
 Only the selected physical controller forwards input and receives feedback.
 
+For prepared launches the engine probes the initial controller inventory before
+signalling Ready. With connected controllers it verifies isolation for all
+identified APEX pads and starts the selected input source first. An empty
+inventory or an unanswered receiver can still start a neutral virtual device.
+
 Turning off the physical controller leaves the virtual DualSense neutral and keeps
 the device instances hidden, including while all controllers are offline. When a
 controller returns, the engine checks the hardware identity again, rescans the

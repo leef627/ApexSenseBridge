@@ -79,6 +79,7 @@ public:
 
     bool verifyIdentity(std::string& error,
                         const std::function<bool()>& shouldStop = {});
+    [[nodiscard]] bool identityRefused() const noexcept { return identityRefused_; }
     [[nodiscard]] bool identityUnanswered() const noexcept { return identityUnanswered_; }
 
     bool setTrigger(const TriggerEffect& effect, std::string& error);
@@ -186,6 +187,7 @@ private:
     HidDeviceInfo lastInfo_{};
     std::optional<Apex5Identity> identity_{};
     bool identityUnanswered_ = false;
+    bool identityRefused_ = false;
     mutable std::unique_ptr<std::recursive_mutex> writeMutex_{std::make_unique<std::recursive_mutex>()};
     std::chrono::steady_clock::time_point lastVendorWriteAt_{};
     std::chrono::steady_clock::time_point lastTriggerWriteAt_{};

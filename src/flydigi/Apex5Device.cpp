@@ -205,6 +205,7 @@ Apex5Device& Apex5Device::operator=(Apex5Device&& other) noexcept {
     lastInfo_ = std::move(other.lastInfo_);
     identity_ = std::move(other.identity_);
     identityUnanswered_ = other.identityUnanswered_;
+    identityRefused_ = other.identityRefused_;
     writeMutex_ = std::move(other.writeMutex_);
     if (!writeMutex_) writeMutex_ = std::make_unique<std::recursive_mutex>();
     lastVendorWriteAt_ = other.lastVendorWriteAt_;
@@ -256,6 +257,7 @@ bool Apex5Device::reopen(const HidDeviceInfo& info, std::string& error) {
     lastInfo_ = transport_->info();
     identity_.reset();
     identityUnanswered_ = false;
+    identityRefused_ = false;
     lastVendorWriteAt_ = {};
     lastTriggerWriteAt_ = {};
     apex4Pacer_ = Apex4WritePacer{configuredApex4RumbleSpacing().spacing};
@@ -289,6 +291,7 @@ bool Apex5Device::verifyIdentity(std::string& error,
         return false;
     }
     identityUnanswered_ = false;
+    identityRefused_ = false;
     if (identity_) {
         return true;
     }
@@ -389,6 +392,7 @@ bool Apex5Device::verifyIdentity(std::string& error,
             if (apex6Pro) {
                 const auto info = apex6::parseDeviceInfo(bytes);
                 if (info && !apex6::isProDeviceType(info->deviceType)) {
+                    identityRefused_ = true;
                     std::ostringstream message;
                     message << "Identity refused: valid command 0x01 reply received with unsupported "
                             << "APEX 6 DeviceType 0x" << std::hex << std::uppercase
@@ -411,6 +415,7 @@ bool Apex5Device::verifyIdentity(std::string& error,
                 ? parsed->supportsRealtimeHaptics()
                 : parsed->supportsAdaptiveTriggers();
             if (!expectedModel || !expectedCapabilities) {
+                identityRefused_ = true;
                 error = "Identity refused: found " + parsed->describe() +
                         (apex6Pro
                              ? "; realtime haptics require an Apex 6 Pro with grip and trigger haptics."

@@ -3,6 +3,7 @@
 #endif
 
 #include "cli/PhysicalReattach.h"
+#include "cli/ResidentStartup.h"
 
 #include <cassert>
 #include <chrono>
@@ -145,6 +146,35 @@ void testLossCauseNames() {
 }
 
 int main() {
+    // Initial enumeration gates launch: keep the preferred live transport, isolate
+    // every verified peer once, admit empty receivers, and propagate probe errors.
+    struct Pad { HidDeviceInfo device; const HidDeviceInfo& info() const { return device; } };
+    std::vector<HidDeviceInfo> inventory{makeInterface(L"A", L"", L"a"), makeInterface(L"B", L"", L"b"),
+                                         makeInterface(L"B-alias", L"", L"b"), makeInterface(L"asleep")};
+    std::vector<std::wstring> visited;
+    std::optional<Pad> selected;
+    std::vector<HidDeviceInfo> peers;
+    std::string error;
+    bool fail = false;
+    auto probe = [&](const auto& info, auto& pad, auto&) {
+        visited.push_back(info.path);
+        if (info.path == L"asleep") return !fail;
+        pad.emplace(Pad{info});
+        return true;
+    };
+    auto scan = [&](std::optional<std::size_t> preferred) {
+        selected.reset(); peers.clear(); visited.clear();
+        return asb::cli::discoverInitialApex(inventory, preferred, probe, []{return false;}, selected, peers, error);
+    };
+    assert(scan(1) && selected->info().path == L"B" && peers.size() == 1 && peers[0].path == L"A");
+    assert((visited == std::vector<std::wstring>{L"B",L"A",L"asleep"}));
+    inventory.erase(inventory.begin(), inventory.end()-1);
+    assert(scan({}) && !selected && peers.empty());
+    fail = true;
+    assert(!scan({}));
+    inventory.clear();
+    assert(scan({}) && !selected);
+
     testBudgetAllowsSixLossesPerWindow();
     testSamePathWins();
     testSerialAndContainerFallbacks();

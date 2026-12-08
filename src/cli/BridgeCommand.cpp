@@ -10,6 +10,7 @@
 #include "core/RumbleResetGuard.h"
 #include "diagnostics/HidDiagnostics.h"
 #include "cli/PhysicalReattach.h"
+#include "cli/ResidentStartup.h"
 #include "dualsense/DualSenseFirmware.h"
 #include "dualsense/FeedbackRouter.h"
 #include "dualsense/PhysicalAttachment.h"
@@ -59,6 +60,8 @@ namespace asb::cli {
 namespace {
 using Clock = std::chrono::steady_clock;
 struct ResidentPad {
+    bool activationReady = false;
+    std::vector<asb::HidDeviceInfo> startupPeers;
     asb::dualsense::ResidentFeedback feedback;
     asb::platform::TemporaryPhysicalControllerIsolation isolation;
     asb::platform::VirtualDualSenseAudioEndpointProtection audio;
@@ -84,7 +87,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     StartupStallWatchdog startupWatchdog(startup, std::cerr, std::chrono::seconds(12));
 
     const auto failSession = [sessionControl, resident](int exitCode, std::string_view message) {
-        if (sessionControl && !resident) {
+        if (sessionControl && (!resident || !resident->activationReady)) {
             std::string ignored;
             (void)sessionControl->publish(asb::platform::SessionPhase::Failed,
                                           exitCode, message, ignored);
@@ -243,6 +246,12 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     }
     if (resident) {
         std::string report;
+        for (const auto& peer : resident->startupPeers) {
+            if (stopRequested()) return cancelStartup();
+            if (!resident->isolation.refreshTargets(peer, error))
+                return failSession(11, "Cannot isolate another verified APEX at startup: " + error);
+        }
+        resident->startupPeers.clear();
         if (!resident->isolation.verifyRetainedTargets(report)) {
             std::cerr << "hidkeep attaching ERROR " << report << std::endl;
             return failSession(11, report);
@@ -992,6 +1001,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
             return failSession(13, message);
         }
     }
+    if (resident) resident->activationReady = true;
     startup.markReady();
     startupWatchdog.stop();
 
@@ -2664,6 +2674,7 @@ int commandBridgeTriggers(int argc, char** argv) {
     if (!asb::dualsense::startVerifiedVirtualDualSense(*host.backend, {},
             [&](const auto& frame){host.feedback.route(frame);}, probe, removed, 2, host.ready, error, hooks))
         return failSession(6, "Persistent virtual DualSense startup failed: " + error);
+    if (sessionControl) sessionControl->markProgress(asb::platform::SessionProgress::VirtualReady);
     if (host.audio.captured() && !host.audio.protectAfterVirtualDualSenseStart(
             std::chrono::milliseconds(2000), audioError, true))
         std::cerr << "Default audio protection: " << audioError << '\n';
@@ -2710,7 +2721,30 @@ int commandBridgeTriggers(int argc, char** argv) {
         std::cout << "Persistent virtual DualSense ready; waiting for a physical controller." << std::endl;
         return true;
     };
-    if (!waiting()) return failSession(7,error);
+    // Prepared launches consume Ready as permission to start the game. Probe
+    // the initial inventory before publishing even an empty waiting session.
+    error.clear();
+    const auto initialCandidates = orderedCandidates(error);
+    if (!error.empty()) return failSession(3, error);
+    const auto scanDeadline = Clock::now() + std::chrono::seconds(10);
+    const auto scanStopped = [&] { return stopped() || Clock::now() >= scanDeadline; };
+    const auto probePad = [&](const HidDeviceInfo& info, std::optional<flydigi::Apex5Device>& verified,
+                              std::string& why) {
+        auto pad = flydigi::Apex5Device::open(info, why);
+        if (!pad) return false;
+        if (!pad->verifyIdentity(why, scanStopped))
+            return pad->identityUnanswered() || pad->identityRefused();
+        verified = std::move(pad);
+        return true;
+    };
+    if (!discoverInitialApex(initialCandidates, options.deviceIndex, probePad, scanStopped,
+                             host.selectedDevice, host.startupPeers, error))
+        return failSession(3, scanStopped() ? "Initial controller scan timed out or was cancelled." : error);
+    if (!host.selectedDevice) {
+        if (!waiting()) return failSession(7, error);
+        host.activationReady = true;
+    }
+
     auto preferred = options.deviceIndex;
     std::map<std::wstring, Clock::time_point> retryAfter;
     while (!stopped()) {
@@ -2719,14 +2753,18 @@ int commandBridgeTriggers(int argc, char** argv) {
             asb::cli::sleepUnlessStopped(std::chrono::milliseconds(250), stopped);
             continue;
         }
+        error.clear();
         const auto candidates = orderedCandidates(error);
         std::optional<asb::flydigi::Apex5Device> device;
         // Try the initial selection first; allow another verified model when it is absent.
         std::erase_if(retryAfter, [&](const auto& entry){return Clock::now() >= entry.second;});
         auto tryCandidate = [&](std::size_t i) {
             if (retryAfter.contains(candidates[i].path)) return;
-            auto opened = asb::flydigi::Apex5Device::open(candidates[i], error);
-            if (opened && opened->verifyIdentity(error, stopped)) device = std::move(opened);
+            const auto& candidate = candidates[i];
+            auto opened = asb::flydigi::Apex5Device::open(candidate, error);
+            if (opened && opened->verifyIdentity(error, stopped)) {
+                device = std::move(opened);
+            }
         };
         if (host.selectedDevice) {
             device = std::move(host.selectedDevice);
@@ -2743,6 +2781,7 @@ int commandBridgeTriggers(int argc, char** argv) {
             controllerOptions.duration.reset(); // lifetime belongs to the activation owner
             const int result = runPhysicalSession(std::move(controllerOptions), globalSessionStop.get(),
                 sessionControl.get(), sessionTuning.get(), std::move(device), &host, stopped);
+            if (!host.activationReady) return result; // physical startup already published the failure
             host.backend->setWaveformCapture(false, false);
             if (result) retryAfter[path] = Clock::now() + std::chrono::seconds(2);
             if (stopped()) break;
