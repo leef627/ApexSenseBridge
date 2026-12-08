@@ -701,59 +701,7 @@ bool setInputTransportRestorePending(bool pending, std::string& error) {
                             pending ? 1 : 0, error);
 }
 
-bool writeDeferredApexRestore(const detail::ApexSettingsRestore& settings,
-                              std::string& error) {
-    HKEY rawKey = nullptr;
-    const auto status = RegCreateKeyExW(
-        HKEY_CURRENT_USER, kDeferredRestoreKey, 0, nullptr, 0, KEY_SET_VALUE,
-        nullptr, &rawKey, nullptr);
-    if (status != ERROR_SUCCESS) {
-        error = windowsError("Saving the deferred Apex 5 settings", status);
-        return false;
-    }
-    ScopedRegistryKey key(rawKey);
-    return setRecoveryRegistryString(key.get(), L"ApexVendorPath",
-                                     settings.vendorPath, error) &&
-           setRecoveryRegistryString(key.get(), L"ApexContainerId",
-                                     settings.containerId, error) &&
-           setRegistryDword(key.get(), L"ApexVendorId", settings.vendorId, error) &&
-           setRegistryDword(key.get(), L"ApexProductId", settings.productId, error) &&
-           setRegistryDword(key.get(), L"ApexUsagePage", settings.usagePage, error) &&
-           setRegistryDword(key.get(), L"OriginalProfileSlot",
-                            settings.profileSlot, error) &&
-           setRegistryDword(key.get(), L"OriginalControllerData",
-                            settings.controllerData ? 1 : 0, error) &&
-           setRegistryDword(key.get(), L"OriginalRawData",
-                            settings.rawData ? 1 : 0, error) &&
-           setRegistryDword(key.get(), L"ProfileRestorePending",
-                            settings.profilePending ? 1 : 0, error) &&
-           setRegistryDword(key.get(), L"InputTransportRestorePending",
-                            settings.inputTransportPending ? 1 : 0, error) &&
-           setRegistryDword(key.get(), L"Version", kDeferredRestoreVersion, error);
-}
-
-bool readDeferredApexRestore(std::optional<detail::ApexSettingsRestore>& deferred,
-                             bool& replaceable,
-                             std::string& error) {
-    deferred.reset();
-    replaceable = true;
-    HKEY rawKey = nullptr;
-    const auto status = RegOpenKeyExW(
-        HKEY_CURRENT_USER, kDeferredRestoreKey, 0, KEY_QUERY_VALUE, &rawKey);
-    if (status == ERROR_FILE_NOT_FOUND) return true;
-    replaceable = false;
-    if (status != ERROR_SUCCESS) {
-        error = windowsError("Opening the deferred Apex 5 settings", status);
-        return false;
-    }
-    ScopedRegistryKey key(rawKey);
-    if (RegQueryValueExW(key.get(), L"Version", nullptr, nullptr, nullptr,
-                         nullptr) == ERROR_FILE_NOT_FOUND) {
-        replaceable = true;
-        error = "The deferred Apex 5 settings record is incomplete.";
-        return false;
-    }
-    detail::ApexSettingsRestore settings{};
+bool readLegacyDeferredRestore(HKEY key, detail::ApexSettingsRestore& settings, std::string& error) {
     DWORD version = 0;
     DWORD vendorId = 0;
     DWORD productId = 0;
@@ -763,21 +711,21 @@ bool readDeferredApexRestore(std::optional<detail::ApexSettingsRestore>& deferre
     DWORD rawData = 0;
     DWORD profilePending = 0;
     DWORD inputTransportPending = 0;
-    if (!getRegistryDword(key.get(), L"Version", version, error) ||
-        !getRecoveryRegistryString(key.get(), L"ApexVendorPath",
+    if (!getRegistryDword(key, L"Version", version, error) ||
+        !getRecoveryRegistryString(key, L"ApexVendorPath",
                                    settings.vendorPath, error) ||
-        !getRecoveryRegistryString(key.get(), L"ApexContainerId",
+        !getRecoveryRegistryString(key, L"ApexContainerId",
                                    settings.containerId, error) ||
-        !getRegistryDword(key.get(), L"ApexVendorId", vendorId, error) ||
-        !getRegistryDword(key.get(), L"ApexProductId", productId, error) ||
-        !getRegistryDword(key.get(), L"ApexUsagePage", usagePage, error) ||
-        !getRegistryDword(key.get(), L"OriginalProfileSlot", profileSlot, error) ||
-        !getRegistryDword(key.get(), L"OriginalControllerData",
+        !getRegistryDword(key, L"ApexVendorId", vendorId, error) ||
+        !getRegistryDword(key, L"ApexProductId", productId, error) ||
+        !getRegistryDword(key, L"ApexUsagePage", usagePage, error) ||
+        !getRegistryDword(key, L"OriginalProfileSlot", profileSlot, error) ||
+        !getRegistryDword(key, L"OriginalControllerData",
                           controllerData, error) ||
-        !getRegistryDword(key.get(), L"OriginalRawData", rawData, error) ||
-        !getRegistryDword(key.get(), L"ProfileRestorePending",
+        !getRegistryDword(key, L"OriginalRawData", rawData, error) ||
+        !getRegistryDword(key, L"ProfileRestorePending",
                           profilePending, error) ||
-        !getRegistryDword(key.get(), L"InputTransportRestorePending",
+        !getRegistryDword(key, L"InputTransportRestorePending",
                           inputTransportPending, error)) {
         return false;
     }
@@ -799,26 +747,123 @@ bool readDeferredApexRestore(std::optional<detail::ApexSettingsRestore>& deferre
     settings.inputTransportPending = inputTransportPending != 0;
     settings.controllerData = controllerData != 0;
     settings.rawData = rawData != 0;
-    deferred = std::move(settings);
-    replaceable = true;
     return true;
 }
 
-std::optional<detail::ApexSettingsRestore> loadDeferredApexRestore(
-    std::string& notice, bool& replaceable) {
-    std::optional<detail::ApexSettingsRestore> deferred;
-    std::string error;
-    if (readDeferredApexRestore(deferred, replaceable, error)) return deferred;
-    appendNotice(notice, "Skipped an unreadable deferred Apex 5 settings record "
-                         "and left it unchanged (" + error + ").");
-    return std::nullopt;
+// One atomic registry value commits the whole collection. A crash cannot leave
+// a partially written device record or clear another pad's pending settings.
+// A previous engine may still write/delete its legacy key during rollback.
+// Keep the multi-device store in a sibling key so both versions can be used.
+constexpr wchar_t kDeferredDevicesKey[] = L"Software\\ApexSenseBridge\\DeferredApexRestoreDevices";
+constexpr wchar_t kDeviceRecords[] = L"DeviceRecordsV2";
+
+bool writeDeferredRecords(const std::vector<detail::ApexSettingsRestore>& records, std::string& error) {
+    std::vector<std::wstring> rows;
+    std::size_t characters = 2;
+    for (const auto& rec : records) {
+        std::wostringstream row;
+        row.imbue(std::locale::classic());
+        row << rec.vendorId << L' ' << rec.productId << L' ' << rec.usagePage << L' '
+            << rec.profilePending << L' ' << unsigned(rec.profileSlot) << L' '
+            << rec.inputTransportPending << L' ' << rec.controllerData << L' ' << rec.rawData << L' '
+            << std::quoted(rec.vendorPath) << L' ' << std::quoted(rec.containerId);
+        rows.push_back(row.str());
+        characters += rows.back().size() + 1;
+    }
+    if (characters * sizeof(wchar_t) > 1024 * 1024) {
+        error = "Deferred controller settings exceed the registry reader's size limit.";
+        return false;
+    }
+    HKEY raw = nullptr;
+    auto status = RegCreateKeyExW(HKEY_CURRENT_USER, kDeferredDevicesKey, 0, nullptr, 0,
+                                   KEY_SET_VALUE, nullptr, &raw, nullptr);
+    if (status != ERROR_SUCCESS) { error = windowsError("Opening deferred settings for writing", status); return false; }
+    ScopedRegistryKey key(raw);
+    return setRegistryList(key.get(), kDeviceRecords, rows, error);
 }
 
-std::optional<detail::ApexSettingsRestore> loadDeferredApexRestore(
-    std::string& notice) {
-    bool replaceable = false;
-    return loadDeferredApexRestore(notice, replaceable);
+bool readDeviceRecords(std::vector<detail::ApexSettingsRestore>& records, std::string& error) {
+    HKEY raw = nullptr;
+    auto status = RegOpenKeyExW(HKEY_CURRENT_USER, kDeferredDevicesKey, 0, KEY_QUERY_VALUE, &raw);
+    if (status == ERROR_FILE_NOT_FOUND) return true;
+    if (status != ERROR_SUCCESS) { error = windowsError("Opening deferred controller settings", status); return false; }
+    ScopedRegistryKey key(raw);
+    status = RegQueryValueExW(key.get(), kDeviceRecords, nullptr, nullptr, nullptr, nullptr);
+    if (status == ERROR_FILE_NOT_FOUND) return true; // interrupted before the first commit
+    std::vector<std::wstring> rows;
+    if (!getRegistryList(key.get(), kDeviceRecords, rows, error)) return false;
+    for (const auto& row : rows) {
+        std::wistringstream in(row);
+        in.imbue(std::locale::classic());
+        unsigned slot;
+        detail::ApexSettingsRestore rec{};
+        if (!(in >> rec.vendorId >> rec.productId >> rec.usagePage >> rec.profilePending >> slot
+                 >> rec.inputTransportPending >> rec.controllerData >> rec.rawData
+                 >> std::quoted(rec.vendorPath) >> std::quoted(rec.containerId)) ||
+            in.peek() != std::char_traits<wchar_t>::eof() || rec.vendorPath.empty() ||
+            slot >= flydigi::kProfileSlotCount || (!rec.profilePending && !rec.inputTransportPending)) {
+            error = "Invalid deferred controller settings; existing records were preserved.";
+            return false;
+        }
+        rec.profileSlot = static_cast<std::uint8_t>(slot);
+        records.push_back(std::move(rec));
+    }
+    return true;
 }
+
+void mergeDeviceRecord(std::vector<detail::ApexSettingsRestore>& records,
+                       const detail::ApexSettingsRestore& pending) {
+    for (auto& rec : records) {
+        std::optional<detail::ApexSettingsRestore> merged(rec);
+        if (detail::mergeDeferredApexRestore(merged, pending)) {
+            rec = std::move(*merged);
+            return;
+        }
+    }
+    records.push_back(pending);
+}
+
+} // namespace
+
+bool detail::readDeferredRecords(std::vector<ApexSettingsRestore>& records, std::string& error) {
+    records.clear();
+    if (!readDeviceRecords(records, error)) return false;
+    HKEY raw = nullptr;
+    auto status = RegOpenKeyExW(HKEY_CURRENT_USER, kDeferredRestoreKey, 0, KEY_QUERY_VALUE, &raw);
+    if (status == ERROR_FILE_NOT_FOUND) return true;
+    if (status != ERROR_SUCCESS) { error = windowsError("Opening legacy deferred settings", status); return false; }
+    ScopedRegistryKey key(raw);
+    status = RegQueryValueExW(key.get(), L"Version", nullptr, nullptr, nullptr, nullptr);
+    if (status == ERROR_FILE_NOT_FOUND) return true; // legacy writes Version last
+    ApexSettingsRestore legacy{};
+    if (!readLegacyDeferredRestore(key.get(), legacy, error)) return false;
+    mergeDeviceRecord(records, legacy);
+    if (!writeDeferredRecords(records, error)) return false;
+    // Re-import is idempotent after a crash between commit and deletion.
+    status = RegDeleteKeyW(HKEY_CURRENT_USER, kDeferredRestoreKey);
+    if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND) return true;
+    error = windowsError("Retiring migrated legacy settings", status);
+    return false;
+}
+
+bool detail::saveDeferredRecord(const ApexSettingsRestore& pending, std::string& error) {
+    std::vector<ApexSettingsRestore> records;
+    if (!readDeferredRecords(records, error)) return false;
+    mergeDeviceRecord(records, pending);
+    return writeDeferredRecords(records, error);
+}
+
+bool detail::settleDeferredRecord(std::vector<ApexSettingsRestore>& records, std::size_t i,
+                                  bool profileRestored, bool transportRestored, std::string& error) {
+    const auto remaining = remainingDeferredApexRestore(records.at(i), profileRestored, transportRestored);
+    if (!remaining) records.erase(records.begin() + i);
+    else if (records[i].profilePending != remaining->profilePending ||
+             records[i].inputTransportPending != remaining->inputTransportPending) records[i] = *remaining;
+    else return true;
+    return writeDeferredRecords(records, error);
+}
+
+namespace {
 
 bool recoveryMarkerOwnedBy(DWORD ownerProcessId) {
     std::optional<std::uint32_t> currentOwner;
@@ -1452,74 +1497,24 @@ RestoreOutcome restorePendingApexInputTransport(
     return outcome;
 }
 
-bool settleDeferredApexRestore(const detail::ApexSettingsRestore& deferred,
-                               bool profileRestored,
-                               bool inputTransportRestored,
-                               std::string& notice) {
-    const auto remaining = detail::remainingDeferredApexRestore(
-        deferred, profileRestored, inputTransportRestored);
-    if (!remaining) {
-        RegDeleteTreeW(HKEY_CURRENT_USER, kDeferredRestoreKey);
-        appendNotice(notice, "Restored the original Apex 5 profile and input "
-                             "settings saved by an earlier session.");
-        return true;
+bool applyDeferredApexRestore(std::string& notice, std::string& error) {
+    std::vector<detail::ApexSettingsRestore> records;
+    if (!detail::readDeferredRecords(records, error)) return false;
+    for (auto i = records.size(); i-- > 0;) {
+        const auto& rec = records[i];
+        std::string why;
+        auto profile = rec.profilePending ? restoreApexProfile(rec, kDeferredRestoreAttempts, why)
+                                          : RestoreOutcome::Restored;
+        auto transport = profile;
+        if (profile == RestoreOutcome::Restored && rec.inputTransportPending)
+            transport = restoreApexInputTransport(rec, kDeferredRestoreAttempts, why);
+        if (!detail::settleDeferredRecord(records, i, profile == RestoreOutcome::Restored,
+                                          transport == RestoreOutcome::Restored, error)) return false;
+        if (profile == RestoreOutcome::Restored && transport == RestoreOutcome::Restored)
+            appendNotice(notice, "Restored a controller's deferred settings.");
+        else
+            appendNotice(notice, "Controller settings still pending: " + why);
     }
-    if (remaining->profilePending != deferred.profilePending ||
-        remaining->inputTransportPending != deferred.inputTransportPending) {
-        std::string ignored;
-        (void)writeDeferredApexRestore(*remaining, ignored);
-    }
-    return false;
-}
-
-void applyDeferredApexRestore(std::string& notice) {
-    const auto deferred = loadDeferredApexRestore(notice);
-    if (!deferred) return;
-    std::string error;
-    auto profile = RestoreOutcome::Restored;
-    if (deferred->profilePending) {
-        profile = restoreApexProfile(*deferred, kDeferredRestoreAttempts, error);
-    }
-    auto inputTransport = RestoreOutcome::Restored;
-    if (profile == RestoreOutcome::Restored && deferred->inputTransportPending) {
-        inputTransport =
-            restoreApexInputTransport(*deferred, kDeferredRestoreAttempts, error);
-    }
-    const bool profileRestored = profile == RestoreOutcome::Restored;
-    if (settleDeferredApexRestore(*deferred, profileRestored,
-                                  profileRestored &&
-                                      inputTransport == RestoreOutcome::Restored,
-                                  notice)) {
-        return;
-    }
-    if (profile == RestoreOutcome::Absent || inputTransport == RestoreOutcome::Absent) {
-        appendNotice(notice, kDeferredApexNotice);
-    } else {
-        appendNotice(notice, "The original Apex 5 settings saved by an earlier "
-                             "session could not be restored yet (" + error + ").");
-    }
-}
-
-bool deferApexRestore(const detail::ApexSettingsRestore& pending,
-                      std::string& notice,
-                      std::string& error) {
-    bool replaceable = false;
-    auto deferred = loadDeferredApexRestore(notice, replaceable);
-    if (!replaceable) {
-        appendNotice(notice, "The newer pending Apex 5 settings were discarded "
-                             "because an unreadable deferred Apex 5 settings "
-                             "record is already saved.");
-        return true;
-    }
-    if (!detail::mergeDeferredApexRestore(deferred, pending)) {
-        appendNotice(notice, "Only one set of deferred Apex 5 settings can be "
-                             "kept: the settings already waiting for another "
-                             "Apex 5 connection were kept and the newer pending "
-                             "Apex 5 settings were discarded.");
-        return true;
-    }
-    if (!writeDeferredApexRestore(*deferred, error)) return false;
-    appendNotice(notice, kDeferredApexNotice);
     return true;
 }
 
@@ -1543,9 +1538,9 @@ bool recoverSnapshot(const RecoverySnapshot& snapshot,
     auto inputTransport = RestoreOutcome::Restored;
     std::string inputTransportError;
     if (snapshot.inputTransportRestorePending) {
-        inputTransport = restoreApex
-            ? restorePendingApexInputTransport(apex, owner, inputTransportError)
-            : RestoreOutcome::NotAttempted;
+        inputTransport = profile;
+        if (restoreApex && profile == RestoreOutcome::Restored)
+            inputTransport = restorePendingApexInputTransport(apex, owner, inputTransportError);
     }
 
     bool visibilityRestored = true;
@@ -1584,10 +1579,11 @@ bool recoverSnapshot(const RecoverySnapshot& snapshot,
         profileError.clear();
         profile = restorePendingApexProfile(apex, owner, profileError);
     }
-    if (restoreApex && inputTransport != RestoreOutcome::Restored && visibilityRestored) {
+    if (restoreApex && snapshot.inputTransportRestorePending && inputTransport != RestoreOutcome::Restored && visibilityRestored) {
         inputTransportError.clear();
-        inputTransport =
-            restorePendingApexInputTransport(apex, owner, inputTransportError);
+        inputTransport = profile;
+        if (profile == RestoreOutcome::Restored)
+            inputTransport = restorePendingApexInputTransport(apex, owner, inputTransportError);
     }
     report.visibilityRestored = visibilityRestored;
 
@@ -1608,7 +1604,8 @@ bool recoverSnapshot(const RecoverySnapshot& snapshot,
                                             unanswered + ").");
         }
         if (deferred.profilePending || deferred.inputTransportPending) {
-            if (!deferApexRestore(deferred, report.notice, error)) return false;
+            if (!detail::saveDeferredRecord(deferred, error)) return false;
+            appendNotice(report.notice, kDeferredApexNotice);
             deferredNow = true;
         }
         if (recoveryMarkerOwnedBy(owner)) clearRecoveryRegistration();
@@ -1652,7 +1649,7 @@ bool recoverPendingImpl(detail::ApexRecoveryMode mode,
     const bool recovered =
         !exists || recoverSnapshot(snapshot, mode, report, deferredNow, error);
     if (mode == detail::ApexRecoveryMode::StaleSession && !deferredNow) {
-        applyDeferredApexRestore(report.notice);
+        if (!applyDeferredApexRestore(report.notice, error)) return false;
     }
     return recovered;
 }
@@ -1728,9 +1725,11 @@ bool TemporaryPhysicalControllerIsolation::activate(
         return false;
     }
     impl_->recovered = staleRecovery.recovered;
-    std::string deferredNotice;
-    const auto deferred = loadDeferredApexRestore(deferredNotice);
-    if (deferred && detail::deferredApexRestoreBlocksSession(*deferred, apexInterface)) {
+    std::vector<detail::ApexSettingsRestore> deferred;
+    if (!detail::readDeferredRecords(deferred, error)) return false;
+    if (std::any_of(deferred.begin(), deferred.end(), [&](const auto& record) {
+            return detail::deferredApexRestoreBlocksSession(record, apexInterface);
+        })) {
         error = "The original Apex 5 settings saved by an earlier session must be "
                 "restored on this controller before it is isolated; start the "
                 "session again to restore them.";
@@ -1946,20 +1945,13 @@ bool TemporaryPhysicalControllerIsolation::releaseControllerSettings(std::string
             if (outcome != RestoreOutcome::Restored && (!absent || !settle(outcome))) return false;
             settings.profilePending = outcome != RestoreOutcome::Restored;
         }
-        if (settings.inputTransportPending) {
+        if (settings.inputTransportPending && !settings.profilePending) {
             auto outcome = restorePendingApexInputTransport(settings, s.ownerProcessId, error);
             if (outcome != RestoreOutcome::Restored && (!absent || !settle(outcome))) return false;
             settings.inputTransportPending = outcome != RestoreOutcome::Restored;
         }
         if (settings.profilePending || settings.inputTransportPending) {
-            std::string notice;
-            // The upstream deferred store holds one device. Never discard an existing claim.
-            bool replaceable = false;
-            auto saved = loadDeferredApexRestore(notice, replaceable);
-            if (!replaceable || !detail::mergeDeferredApexRestore(saved, settings)) {
-                error = "Deferred settings already belong to another controller"; return false;
-            }
-            if (!writeDeferredApexRestore(*saved, error) ||
+            if (!detail::saveDeferredRecord(settings, error) ||
                 !setProfileRestorePending(false, error) || !setInputTransportRestorePending(false, error))
                 return false;
         }
@@ -2206,11 +2198,12 @@ bool TemporaryPhysicalControllerIsolation::recoverPending(
 bool TemporaryPhysicalControllerIsolation::applyDeferredApexRestore(
     flydigi::Apex5Device& device, std::string& notice, std::string& error) noexcept {
     try {
-        const auto deferred = loadDeferredApexRestore(notice);
-        if (!deferred ||
-            !detail::deferredApexRestoreBlocksSession(*deferred, device.info())) {
-            return true;
-        }
+        std::vector<detail::ApexSettingsRestore> records;
+        if (!detail::readDeferredRecords(records, error)) return false;
+        const auto deferred = std::find_if(records.begin(), records.end(), [&](const auto& rec) {
+            return detail::deferredApexRestoreBlocksSession(rec, device.info());
+        });
+        if (deferred == records.end()) return true;
         if (!device.identity() || !device.identity()->supportsProfileSlots()) {
             error = "The controller matching the deferred Apex settings is not a "
                     "verified Apex 5 or Apex 6 Pro.";
@@ -2230,9 +2223,10 @@ bool TemporaryPhysicalControllerIsolation::applyDeferredApexRestore(
                 device, deferred->controllerData, deferred->rawData, attempt,
                 restoreError);
         }
-        if (settleDeferredApexRestore(*deferred, profileRestored,
-                                      profileRestored && inputTransportRestored,
-                                      notice)) {
+        if (!detail::settleDeferredRecord(records, deferred - records.begin(), profileRestored,
+                                           profileRestored && inputTransportRestored, error)) return false;
+        if (profileRestored && inputTransportRestored) {
+            appendNotice(notice, "Restored this controller's deferred settings.");
             return true;
         }
         error = "The original Apex 5 settings saved by an earlier session could not "

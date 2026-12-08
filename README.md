@@ -394,6 +394,8 @@ For prepared launches the engine probes the initial controller inventory before
 signalling Ready. With connected controllers it verifies isolation for all
 identified APEX pads and starts the selected input source first. An empty
 inventory or an unanswered receiver can still start a neutral virtual device.
+When a pad returns, ASB restores that device's pending onboard settings before
+applying the current game profile.
 
 Turning off the physical controller leaves the virtual DualSense neutral and keeps
 the device instances hidden, including while all controllers are offline. When a

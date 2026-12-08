@@ -148,6 +148,14 @@ inline constexpr std::wstring_view kDeferredApexRestoreRegistryKey =
     std::optional<std::uint32_t> currentOwnerProcessId,
     std::uint32_t expectedOwnerProcessId) noexcept;
 
+#ifdef _WIN32
+// Call under the bridge session ownership mutex, including watchdog and RunOnce recovery.
+bool readDeferredRecords(std::vector<ApexSettingsRestore>& records, std::string& error);
+bool saveDeferredRecord(const ApexSettingsRestore& pending, std::string& error);
+bool settleDeferredRecord(std::vector<ApexSettingsRestore>& records, std::size_t index,
+                          bool profileRestored, bool transportRestored, std::string& error);
+#endif
+
 [[nodiscard]] bool mergeDeferredApexRestore(
     std::optional<ApexSettingsRestore>& deferred,
     const ApexSettingsRestore& pending);
