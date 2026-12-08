@@ -59,6 +59,35 @@ void accumulatePhysicalInputStats(asb::platform::PhysicalInputSourceStats& total
         total.triggerSources, added.triggerSources);
 }
 
+// Counters are scoped to the measured loop. Maxima and observed button masks
+// describe this physical attachment and cannot be subtracted across snapshots.
+asb::platform::PhysicalInputSourceStats physicalStatsSince(
+    asb::platform::PhysicalInputSourceStats end, const asb::platform::PhysicalInputSourceStats& start) noexcept {
+    end.reports -= start.reports;
+    end.timeouts -= start.timeouts;
+    end.parseFailures -= start.parseFailures;
+    end.mappedReports -= start.mappedReports;
+    end.vendorReports -= start.vendorReports;
+    end.vendorStates -= start.vendorStates;
+    end.vendorParseFailures -= start.vendorParseFailures;
+    end.vendorReadFailures -= start.vendorReadFailures;
+    end.triggerSourceSwitches -= start.triggerSourceSwitches;
+    end.vendorStaleTriggerGaps -= start.vendorStaleTriggerGaps;
+    end.activity.stickChanges -= start.activity.stickChanges;
+    end.activity.l2Changes -= start.activity.l2Changes;
+    end.activity.r2Changes -= start.activity.r2Changes;
+    end.activity.buttonChanges -= start.activity.buttonChanges;
+    end.activity.dpadChanges -= start.activity.dpadChanges;
+    end.activity.imuChanges -= start.activity.imuChanges;
+    end.activity.l2Oscillations -= start.activity.l2Oscillations;
+    end.activity.r2Oscillations -= start.activity.r2Oscillations;
+    end.activity.buttonBounces -= start.activity.buttonBounces;
+    end.activity.triggerButtonBounces -= start.activity.triggerButtonBounces;
+    end.triggerSources.fallbackReports -= start.triggerSources.fallbackReports;
+    end.triggerSources.fallbackSwitches -= start.triggerSources.fallbackSwitches;
+    return end;
+}
+
 ProcessUsageSnapshot processUsageSnapshot() noexcept {
     ProcessUsageSnapshot snapshot{};
 #ifdef _WIN32

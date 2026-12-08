@@ -399,6 +399,11 @@ applying the current game profile. The resident device keeps the latest light
 colour and APEX 4/5 trigger settings between attachments. Audio and rumble resume
 with fresh output, as do APEX 6 trigger effects.
 
+Runtime telemetry measures each physical attachment separately. The
+`virtual_rate_source` field identifies `hid_reads` (when verification is
+enabled) or `backend_state_updates` for the existing `virtual_report_rate_hz`
+field. `virtual_state_update_rate_hz` reports the submission rate in both modes.
+
 Turning off the physical controller leaves the virtual DualSense neutral and keeps
 the device instances hidden, including while all controllers are offline. When a
 controller returns, the engine checks the hardware identity again, rescans the

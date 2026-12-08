@@ -106,7 +106,13 @@ void testResidentFeedbackAndCounters() {
     assert(attach(true)[0].rightTriggerEffect[0]==0x05);
     assert(backend.openCalls==1 && backend.closeCalls==0);
 
-
+    VirtualDualSenseStats start{}, end{};
+    start.inputUpdates=66926; end.inputUpdates=67573;
+    start.audioHapticsDelivered=end.audioHapticsDelivered=1076;
+    end.maxInputUpdateDurationUs=start.maxInputUpdateDurationUs=9000;
+    auto delta=virtualStatsSince(end,start);
+    assert(delta.inputUpdates==647 && delta.audioHapticsDelivered==0);
+    assert(delta.maxInputUpdateDurationUs==9000);
 }
 
 void testResidentControllerSwap() {

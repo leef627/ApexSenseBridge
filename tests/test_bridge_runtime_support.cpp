@@ -60,7 +60,22 @@ public:
 };
 } // namespace
 
+void testMeasuredPhysicalWindow() {
+    asb::platform::PhysicalInputSourceStats first{}, retired{}, current{};
+    first.reports = 10; first.activity.stickChanges = 2; // initialization
+    retired = first;
+    retired.reports += 40; retired.activity.stickChanges += 3;
+    current.reports = 7; current.activity.stickChanges = 1; // after reopening the input source
+    auto end = retired;
+    asb::cli::accumulatePhysicalInputStats(end, current);
+    auto window = asb::cli::physicalStatsSince(end, first);
+    current.reports += 90; // cleanup reads occur after the end snapshot
+    assert(window.reports == 47 && window.activity.stickChanges == 4);
+}
+
 int main() {
+    testMeasuredPhysicalWindow();
+
     using namespace std::chrono_literals;
 
     asb::cli::MicrosecondLatencyHistogram histogram;

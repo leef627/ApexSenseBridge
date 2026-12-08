@@ -1025,7 +1025,6 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     const auto isolationInitializationMilliseconds =
         std::chrono::duration_cast<std::chrono::milliseconds>(
             isolationReadyAt - firmwareCheckedAt).count();
-    const auto processUsageStarted = processUsageSnapshot();
 
     std::cout << "APEX verified: " << device->identity()->describe()
               << ", connection: " << device->identity()->connectionName() << '\n'
@@ -1087,7 +1086,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     std::string inputProxyError;
     std::optional<asb::dualsense::DualSenseInputState> lastPhysicalInput = initialInput;
     std::optional<asb::dualsense::DualSenseInputState> lastForwardedInput = initialInput;
-    std::uint64_t inputSamples = 1;
+    std::uint64_t inputSamples = 0;
     std::uint64_t buttonTransitions = 0;
     std::uint16_t seenButtons = 0;
     std::uint8_t seenDpad = 0;
@@ -1117,7 +1116,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     std::uint64_t virtualTouchMovementReports = 0;
     std::uint64_t coalescedInputReports = 0;
     std::uint64_t keepaliveInputReports = 0;
-    std::uint64_t forwardedPhysicalReports = 1;
+    std::uint64_t forwardedPhysicalReports = 0;
     MicrosecondLatencyHistogram forwardingLatency;
     std::uint16_t virtualTouchMinimumX = 0xFFFF;
     std::uint16_t virtualTouchMaximumX = 0;
@@ -1624,6 +1623,15 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         });
     }
 
+    const auto physicalTotals = [&] {
+        auto total = retiredInputStats;
+        if (inputSource) accumulatePhysicalInputStats(total, inputSource->stats());
+        return total;
+    };
+    const auto initialPhysicalStats = physicalTotals();
+    const auto initialVirtualStats = virtualDualSense->stats();
+    const auto processUsageStarted = processUsageSnapshot();
+    const auto inputLoopStarted = Clock::now();
     while (!switchReady.load() && !hostStopped() && !g_stopRequested.load(std::memory_order_relaxed) &&
            !globalSessionStop->stopRequested() &&
            (!sessionControl || !sessionControl->stopRequested())) {
@@ -1898,6 +1906,10 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         }
         if (options.duration && std::chrono::steady_clock::now() - started >= *options.duration) break;
     }
+    const auto trackingFinishedAt = Clock::now();
+    const auto processUsageFinished = processUsageSnapshot();
+    const auto inputSourceStats = physicalStatsSince(physicalTotals(), initialPhysicalStats);
+    const auto virtualStats = asb::dualsense::virtualStatsSince(virtualDualSense->stats(), initialVirtualStats);
     if (otherPads.joinable()) {
         otherPads.request_stop();
         std::string ignored;
@@ -1906,8 +1918,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         if (sessionTuning) sessionTuning->publishControllers(0, {});
     }
     const auto runtimeMilliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - started).count();
-    const auto trackingFinishedAt = std::chrono::steady_clock::now();
+        trackingFinishedAt - inputLoopStarted).count();
     // A feedback writer can notice unplugging before the input reader does.
     // Only classify it as physical loss after a successful enumeration proves
     // that this exact selected interface disappeared. Never infer it from an
@@ -1955,7 +1966,6 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     device->stopAsyncWrites(); // no queued effect may overtake the reset below
     std::string apex6ResetError;
     const bool apex6ResetOk = !apex6Bridge || apex6Bridge->stop(apex6ResetError);
-    const auto virtualStats = virtualDualSense->stats();
     const auto touchpadGestureStats = touchpadGestureMapper.stats();
     const auto bridgeStats = adaptiveBridge
         ? adaptiveBridge->stats()
@@ -1995,12 +2005,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         profileRestored = true;
         profileRestoreOnExit->dismiss();
     }
-    auto inputSourceStats = retiredInputStats;
-    if (inputSource) accumulatePhysicalInputStats(inputSourceStats, inputSource->stats());
-    const auto processUsageFinished = processUsageSnapshot();
-    const double runtimeSeconds = runtimeMilliseconds > 0
-        ? static_cast<double>(runtimeMilliseconds) / 1000.0
-        : 0.0;
+    const double runtimeSeconds = std::chrono::duration<double>(trackingFinishedAt - inputLoopStarted).count();
     const double physicalReportRateHz = runtimeSeconds > 0.0
         ? static_cast<double>(inputSourceStats.reports) / runtimeSeconds
         : 0.0;
@@ -2008,6 +2013,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     // virtual USB controller keeps emitting complete HID reports. When the
     // verification monitor is enabled, report the observed HID cadence rather
     // than the (usually much lower) state-update cadence.
+    const double stateUpdateRateHz = runtimeSeconds > 0 ? virtualStats.inputUpdates / runtimeSeconds : 0.0;
     const std::uint64_t measuredVirtualReports = virtualInputMonitor
         ? virtualInputReports
         : virtualStats.inputUpdates;
@@ -2057,6 +2063,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         telemetry.latencySamples = forwardingLatency.samples();
         telemetry.physicalReportRateHz = physicalReportRateHz;
         telemetry.virtualReportRateHz = virtualReportRateHz;
+        telemetry.virtualStateUpdateRateHz = stateUpdateRateHz;
         telemetry.forwardedPhysicalReports = forwardedPhysicalReports;
         telemetry.keepaliveReports = keepaliveInputReports;
         telemetry.lostReports = lostInputReports;
@@ -2175,6 +2182,8 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
               << "forward_latency_us_p99=" << forwardingLatency.percentile(99) << '\n'
               << "physical_report_rate_hz=" << std::fixed << std::setprecision(2)
               << physicalReportRateHz << '\n'
+              << "virtual_rate_source=" << (virtualInputMonitor ? "hid_reads" : "backend_state_updates") << '\n'
+              << "virtual_state_update_rate_hz=" << stateUpdateRateHz << '\n'
               << "virtual_report_rate_hz=" << virtualReportRateHz << '\n'
               << "cpu_percent_total=" << cpuPercent << std::defaultfloat << '\n'
               << "working_set_bytes=" << processUsageFinished.workingSetBytes << '\n'

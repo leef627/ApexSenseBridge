@@ -48,6 +48,22 @@ struct VirtualDualSenseStats {
     std::string backendVersion;
 };
 
+// Subtract only monotonic counters. Initialization timings and the backend
+// lifetime high-water mark remain properties of the virtual device.
+inline VirtualDualSenseStats virtualStatsSince(VirtualDualSenseStats end, const VirtualDualSenseStats& start) {
+    end.inputUpdates -= start.inputUpdates;
+    end.outputReports -= start.outputReports;
+    end.triggerReports -= start.triggerReports;
+    end.rumbleReports -= start.rumbleReports;
+    end.audioHapticsFrames -= start.audioHapticsFrames;
+    end.audioHapticsDelivered -= start.audioHapticsDelivered;
+    end.audioHapticsCoalesced -= start.audioHapticsCoalesced;
+    end.malformedFrames -= start.malformedFrames;
+    end.unknownFrames -= start.unknownFrames;
+    end.inputUpdateBlockEvents -= start.inputUpdateBlockEvents;
+    return end;
+}
+
 class VirtualDualSense {
 public:
     using FeedbackHandler = std::function<void(const DualSenseFeedback&)>;

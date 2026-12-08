@@ -43,6 +43,7 @@ struct BridgeTelemetry {
     std::uint64_t latencySamples = 0;
     double physicalReportRateHz = 0.0;
     double virtualReportRateHz = 0.0;
+    double virtualStateUpdateRateHz = 0.0;
     std::uint64_t forwardedPhysicalReports = 0;
     std::uint64_t keepaliveReports = 0;
     std::uint64_t lostReports = 0;

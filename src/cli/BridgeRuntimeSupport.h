@@ -68,6 +68,8 @@ struct ProcessUsageSnapshot {
     asb::dualsense::DualSenseInputState& latest,
     std::chrono::milliseconds maximumWait,
     std::string& error);
+asb::platform::PhysicalInputSourceStats physicalStatsSince(
+    asb::platform::PhysicalInputSourceStats end, const asb::platform::PhysicalInputSourceStats& start) noexcept;
 void accumulatePhysicalInputStats(asb::platform::PhysicalInputSourceStats& total,
                                   const asb::platform::PhysicalInputSourceStats& added) noexcept;
 
