@@ -70,9 +70,48 @@ private:
     FeedbackHandler handler_;
 };
 
+void testResidentFeedbackAndCounters() {
+    using namespace asb::dualsense;
+    FeedbackRouter router;
+    FakeVirtualDualSense backend;
+    std::string error;
+    assert(backend.open(error, {}));
+    DualSenseFeedback trigger{};
+    trigger.enableBits1 = 0x04;
+    trigger.rightTriggerEffect[0] = 0x21;
+    trigger.rightTriggerEffect[1] = 85;
+    DualSenseFeedback light{};
+    light.hasLightbar = true;
+    light.lightbarBlue = 72;
+    router.route(trigger);
+    auto attach = [&](bool triggers) {
+        std::vector<DualSenseFeedback> frames;
+        PhysicalAttachment pad(backend, router);
+        assert(pad.open(error, {}));
+        router.attach([&](const auto& f){frames.push_back(f);}, triggers);
+        pad.close();
+        return frames;
+    };
+    assert(attach(true).size() == 1);
+    router.route(light);
+    DualSenseFeedback rumble{};
+    rumble.enableBits1 = 1;
+    rumble.rumbleRight = 255;
+    router.route(rumble);
+    assert(attach(false).size() == 1); // APEX 6: light only
+    auto replay = attach(true);
+    assert(replay.size()==2 && replay[0].rightTriggerEffect[1]==85 && replay[1].lightbarBlue==72);
+    trigger.rightTriggerEffect[0]=0x05; // explicit Off replaces prior effect
+    router.route(trigger);
+    assert(attach(true)[0].rightTriggerEffect[0]==0x05);
+    assert(backend.openCalls==1 && backend.closeCalls==0);
+
+
+}
+
 void testResidentControllerSwap() {
     using namespace asb::dualsense;
-    ResidentFeedback feedback;
+    FeedbackRouter feedback;
     FakeVirtualDualSense backend;
     std::string error;
     assert(backend.open(error, {}));
@@ -683,6 +722,7 @@ void testBaselineTracksVanishedAndReappearedPaths() {
 
 int main() {
     testResidentControllerSwap();
+    testResidentFeedbackAndCounters();
     using namespace asb::dualsense;
 
     const auto neutral = buildNeutralViiperInput();

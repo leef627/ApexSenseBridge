@@ -62,7 +62,7 @@ using Clock = std::chrono::steady_clock;
 struct ResidentPad {
     bool activationReady = false;
     std::vector<asb::HidDeviceInfo> startupPeers;
-    asb::dualsense::ResidentFeedback feedback;
+    asb::dualsense::FeedbackRouter feedback;
     asb::platform::TemporaryPhysicalControllerIsolation isolation;
     asb::platform::VirtualDualSenseAudioEndpointProtection audio;
     asb::dualsense::VirtualDualSenseStartupResult ready;
@@ -486,7 +486,8 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     backendOptions.captureAudioHapticsWaveform = apex6Pro;
     backendOptions.captureAudioHapticsWaveform2k =
         apex6Pro && options.routeRumble && options.apex6SampleRateHz == 2000;
-    asb::dualsense::FeedbackRouter feedbackRouter;
+    asb::dualsense::FeedbackRouter localFeedback;
+    auto& feedbackRouter = resident ? resident->feedback : localFeedback;
     std::unique_ptr<asb::dualsense::VirtualDualSense> virtualDualSense;
     if (resident) {
         virtualDualSense = std::make_unique<asb::dualsense::PhysicalAttachment>(
@@ -507,7 +508,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
             if (lightbar) lightbar->handle(feedback);
         };
     };
-    feedbackRouter.attach(makeFeedbackSink());
+    if (!resident) feedbackRouter.attach(makeFeedbackSink());
     asb::dualsense::VirtualDualSense::FeedbackHandler feedbackHandler =
         [&feedbackRouter](const asb::dualsense::DualSenseFeedback& feedback) {
             feedbackRouter.route(feedback);
@@ -571,7 +572,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     asb::dualsense::VirtualDualSenseStartupResult startupResult{};
     if (resident) {
         startupResult = resident->ready;
-        if (!virtualDualSense->open(error, feedbackHandler)) return failSession(6, error);
+        if (!virtualDualSense->open(error, {})) return failSession(6, error);
         startupResult.inputReadyAt = startupResult.verifiedAt = Clock::now();
     } else if (!asb::dualsense::startVerifiedVirtualDualSense(
             *virtualDualSense, initialInput, feedbackHandler, probeFirmware,
@@ -967,7 +968,10 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
                       << options.apex6TriggerCeilingPercent << "% of full scale.\n";
         }
     }
-    if (resident && !virtualDualSense->updateInput(initialInput, error)) return rollbackFailedProfileStartup(8, error);
+    if (resident) {
+        if (!virtualDualSense->updateInput(initialInput, error)) return rollbackFailedProfileStartup(8, error);
+        feedbackRouter.attach(makeFeedbackSink(), /*replayTriggers=*/!apex6Pro);
+    }
     if (sessionControl) {
         if (resident) sessionControl->clearProgress(asb::platform::SessionProgress::PhysicalLost);
         const bool readyPublished = sessionControl->publish(asb::platform::SessionPhase::Ready, 0,
