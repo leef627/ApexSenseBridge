@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
     // A Tray ownership probe may keep the named mutex object alive briefly
     // without owning it. Object existence alone must not reject the engine.
     HANDLE unownedProbe = CreateMutexW(
-        nullptr, FALSE, L"Local\\ApexSenseBridge.ActiveSession.Owner.v1");
+        nullptr, FALSE, kSessionOwnerMutexName);
     assert(unownedProbe);
     auto globalStop = createGlobalSessionStop(error);
     assert(globalStop);

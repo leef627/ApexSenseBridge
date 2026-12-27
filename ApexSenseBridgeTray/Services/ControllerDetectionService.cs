@@ -109,7 +109,7 @@ namespace ApexSenseBridgeTray.Services
             }
         }
 
-        public void Select(string key)
+        public void Select(string key, bool publishModel = true)
         {
             string model = null;
             lock (gate)
@@ -121,7 +121,7 @@ namespace ApexSenseBridgeTray.Services
                     if (index >= 0) model = controllers[index].Model;
                 }
             }
-            if (model != null) Publish(model);
+            if (publishModel && model != null) Publish(model);
             RaiseControllersChanged();
         }
 
