@@ -433,6 +433,11 @@ public:
         return connected_.load(std::memory_order_relaxed);
     }
 
+    void setWaveformCapture(bool enabled, bool wide) noexcept override {
+        options_.captureAudioHapticsWaveform = enabled;
+        options_.captureAudioHapticsWaveform2k = wide;
+    }
+
     bool updateInput(const DualSenseInputState& state, std::string& error) override {
         const auto socketValue = streamSocket_.load(std::memory_order_acquire);
         if (socketValue == kInvalidSocket || !connected_.load(std::memory_order_relaxed)) {
@@ -905,6 +910,12 @@ public:
         if (active_) {
             active_->close();
         }
+    }
+
+    void setWaveformCapture(bool enabled, bool wide) noexcept override {
+        options_.captureAudioHapticsWaveform = enabled;
+        options_.captureAudioHapticsWaveform2k = wide;
+        if (active_) active_->setWaveformCapture(enabled, wide);
     }
 
     bool updateInput(const DualSenseInputState& state, std::string& error) override {

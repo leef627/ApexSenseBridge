@@ -126,6 +126,9 @@ namespace ApexSenseBridge.Common
                         var live = ReadStatus(statusReader);
                         info.Phase = live.Phase;
                         info.Message = live.Message;
+                        if (live.Phase == SessionPhase.Ready)
+                            info.Controller = live.Message != null && live.Message.StartsWith("ASB_READY|")
+                                ? live.Message.Substring(10) : string.Empty;
                         info.ExitCode = live.ExitCode;
                     }
                     try

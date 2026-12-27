@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 using System.IO.MemoryMappedFiles;
 using System.Threading;
 
@@ -26,6 +29,81 @@ namespace ApexSenseBridge.Common
         public uint? ApexProfileSlot { get; set; }
         public uint SampleRateHz { get; set; }
         public uint ControllerModel { get; set; }
+    }
+
+    internal sealed class SessionControllerChoice
+    {
+        public uint Id;
+        public string Model;
+        public string Path;
+    }
+
+    internal sealed class SessionControllerRoster
+    {
+        public uint ActiveId;
+        public readonly List<SessionControllerChoice> Choices = new List<SessionControllerChoice>();
+
+        // Picker extension of the tuning mapping. Older engines expose only
+        // the base block. A zero magic also keeps direct CLI sessions read-only.
+        private const int Offset = 128;
+        private const uint Magic = 0x314B4350;
+        private const int MaxChars = 32768;
+
+        internal static SessionControllerRoster Read(string token)
+        {
+            return Access(token, null);
+        }
+
+        internal static bool Request(string token, SessionControllerChoice choice)
+        {
+            return choice != null && Access(token, choice) != null;
+        }
+
+        private static SessionControllerRoster Access(string token, SessionControllerChoice requested)
+        {
+            if (token == null || token.Length != 32) return null;
+            try
+            {
+                var rights = requested == null ? MemoryMappedFileRights.Read : MemoryMappedFileRights.ReadWrite;
+                var access = requested == null ? MemoryMappedFileAccess.Read : MemoryMappedFileAccess.ReadWrite;
+                using (var map = MemoryMappedFile.OpenExisting(SessionTuningClient.MappingName(token), rights))
+                using (var view = map.CreateViewAccessor(0, 0, access))
+                {
+                    if (view.Capacity < Offset + 20 + 2 * MaxChars || view.ReadUInt32(Offset) != Magic) return null;
+                    for (var attempt = 0; attempt < 8; ++attempt)
+                    {
+                        uint sequence = view.ReadUInt32(Offset + 8);
+                        if ((sequence & 1) != 0) { Thread.Yield(); continue; }
+                        Thread.MemoryBarrier();
+                        uint active = view.ReadUInt32(Offset + 12), length = view.ReadUInt32(Offset + 16);
+                        if (length > MaxChars) return null;
+                        var bytes = new byte[length * 2];
+                        if (bytes.Length != 0) view.ReadArray(Offset + 20, bytes, 0, bytes.Length);
+                        Thread.MemoryBarrier();
+                        if (sequence != view.ReadUInt32(Offset + 8)) continue;
+                        var roster = new SessionControllerRoster { ActiveId = active };
+                        foreach (var row in Encoding.Unicode.GetString(bytes).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            var fields = row.Split('\t');
+                            uint id;
+                            if (fields.Length != 3 || fields[2].Length == 0 ||
+                                !uint.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out id) || id == 0 ||
+                                (fields[1] != "4" && fields[1] != "5" && fields[1] != "6")) return null;
+                            roster.Choices.Add(new SessionControllerChoice { Id = id, Model = "apex" + fields[1], Path = fields[2] });
+                        }
+                        if (requested != null)
+                        {
+                            if (!roster.Choices.Exists(c => c.Id == requested.Id && c.Path == requested.Path)) return null;
+                            view.Write(Offset + 4, requested.Id);
+                        }
+                        return roster;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return null;
+        }
     }
 
     internal sealed class SessionTuningClient : IDisposable

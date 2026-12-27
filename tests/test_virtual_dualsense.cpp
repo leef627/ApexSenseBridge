@@ -4,6 +4,7 @@
 
 #include "dualsense/DualSenseFeedback.h"
 #include "dualsense/DualSenseFirmware.h"
+#include "dualsense/PhysicalAttachment.h"
 #include "dualsense/DualSenseInput.h"
 #include "dualsense/VirtualDualSenseStartup.h"
 #include "dualsense/ViiperProtocol.h"
@@ -68,6 +69,76 @@ private:
     bool connected_ = false;
     FeedbackHandler handler_;
 };
+
+void testResidentFeedbackAndCounters() {
+    using namespace asb::dualsense;
+    FeedbackRouter router;
+    FakeVirtualDualSense backend;
+    std::string error;
+    assert(backend.open(error, {}));
+    DualSenseFeedback trigger{};
+    trigger.enableBits1 = 0x04;
+    trigger.rightTriggerEffect[0] = 0x21;
+    trigger.rightTriggerEffect[1] = 85;
+    DualSenseFeedback light{};
+    light.hasLightbar = true;
+    light.lightbarBlue = 72;
+    router.route(trigger);
+    auto attach = [&](bool triggers) {
+        std::vector<DualSenseFeedback> frames;
+        PhysicalAttachment pad(backend, router);
+        assert(pad.open(error, {}));
+        router.attachResident([&](const auto& f){frames.push_back(f);}, triggers);
+        pad.close();
+        return frames;
+    };
+    assert(attach(true).size() == 1);
+    router.route(light);
+    DualSenseFeedback rumble{};
+    rumble.enableBits1 = 1;
+    rumble.rumbleRight = 255;
+    router.route(rumble);
+    assert(attach(false).size() == 1); // APEX 6: light only
+    auto replay = attach(true);
+    assert(replay.size()==2 && replay[0].rightTriggerEffect[1]==85 && replay[1].lightbarBlue==72);
+    trigger.rightTriggerEffect[0]=0x05; // explicit Off replaces prior effect
+    router.route(trigger);
+    assert(attach(true)[0].rightTriggerEffect[0]==0x05);
+    assert(backend.openCalls==1 && backend.closeCalls==0);
+
+    VirtualDualSenseStats start{}, end{};
+    start.inputUpdates=66926; end.inputUpdates=67573;
+    start.audioHapticsDelivered=end.audioHapticsDelivered=1076;
+    end.maxInputUpdateDurationUs=start.maxInputUpdateDurationUs=9000;
+    auto delta=virtualStatsSince(end,start);
+    assert(delta.inputUpdates==647 && delta.audioHapticsDelivered==0);
+    assert(delta.maxInputUpdateDurationUs==9000);
+}
+
+void testResidentControllerSwap() {
+    using namespace asb::dualsense;
+    FeedbackRouter feedback;
+    FakeVirtualDualSense backend;
+    std::string error;
+    assert(backend.open(error, {}));
+    unsigned first = 0, second = 0;
+    for (auto* calls : {&first, &second}) {
+        PhysicalAttachment attachment(backend, feedback);
+        assert(attachment.open(error, [calls](const DualSenseFeedback&) { ++*calls; }));
+        DualSenseInputState held{};
+        held.l2 = 255;
+        assert(attachment.updateInput(held, error));
+        feedback.route({});
+        attachment.close();
+        feedback.route({});
+        assert(backend.connected() && backend.lastInput == DualSenseInputState{});
+        assert(!attachment.updateInput(held, error));
+    }
+    assert(first == 1 && second == 1);
+    assert(backend.openCalls == 1 && backend.closeCalls == 0);
+    backend.close();
+    assert(!backend.connected());
+}
 
 void testVerifiedStartupRetriesReadinessFailure() {
     using namespace asb::dualsense;
@@ -656,6 +727,8 @@ void testBaselineTracksVanishedAndReappearedPaths() {
 } // namespace
 
 int main() {
+    testResidentControllerSwap();
+    testResidentFeedbackAndCounters();
     using namespace asb::dualsense;
 
     const auto neutral = buildNeutralViiperInput();

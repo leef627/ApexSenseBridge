@@ -168,7 +168,7 @@ Native game haptics now reach the grip voice coils at the full 2000 samples per 
 
 ### All controllers
 
-- **🎛️ Choose between several APEX controllers.** With two or more APEX controllers or receivers connected, the Tray identifies each one and shows the selected model followed by the number of the others in the top bar, for example "Apex 6 Pro + 1". Click it, or press View on a gamepad outside the Games tab, to pick the controller: the home picture, the settings and the next bridge session follow your choice. The choice is saved, and locked while a session runs. The engine still bridges one controller at a time; bridging two at once (couch co-op) is not supported. Sessions no longer fail outright with several controllers connected ([#70](https://github.com/ReynArts/ApexSenseBridge/issues/70)).
+- **🎛️ Choose between several APEX controllers.** With two or more APEX controllers or receivers connected, the Tray identifies each one and shows the selected model followed by the number of the others in the top bar, for example "Apex 6 Pro + 1". Click it, or press View on a gamepad outside the Games tab, to pick the controller: the home picture, the settings and the next bridge session follow your choice. During a persistent session, the picker lists the verified controllers and switches the input source for the same virtual DualSense. The engine still bridges one controller at a time; bridging two at once (couch co-op) is not supported. Sessions no longer fail outright with several controllers connected ([#70](https://github.com/ReynArts/ApexSenseBridge/issues/70)).
 - **🔁 The virtual DualSense survives a controller power cycle (APEX 4 and APEX 5).** Switching the controller off, letting it sleep or unplugging it no longer ends the session: the game keeps a connected DualSense with neutral input and its button prompts do not flip. Validated on real hardware on the APEX 5; not yet validated on the APEX 4. See [Disconnection Recovery](#disconnection-recovery).
 - **🛠️ Far more robust automatic activation.** Elevated and anti-cheat protected games are no longer taken for closed, which made the virtual DualSense reconnect in a loop ([#67](https://github.com/ReynArts/ApexSenseBridge/issues/67)). Repeated start failures of the same game pause automatic starts instead of looping, an engine that stops unexpectedly after becoming ready is retried after 10 s and paused the same way ([#53](https://github.com/ReynArts/ApexSenseBridge/issues/53), [#54](https://github.com/ReynArts/ApexSenseBridge/issues/54), [#55](https://github.com/ReynArts/ApexSenseBridge/issues/55), [#59](https://github.com/ReynArts/ApexSenseBridge/issues/59)), and Grand Theft Auto V Enhanced is no longer matched to the original game.
 - **🎚️ Per-game tuning and reset buttons.** Every tuning slider has a reset button, and a game's detail pane can override trigger strength, vibration strength and (APEX 4/5) the haptic threshold for that game only.
@@ -506,6 +506,36 @@ in any game, without a per-game profile. Press the stick to click the touchpad.
   only.
 
 ### Disconnection Recovery
+
+**Tray and Playnite sessions.** Forced activation and game detection create one virtual
+DualSense, even when no APEX is connected. The first verified APEX starts a HidHide
+session. The bridge hides its physical game interfaces and the verified Flydigi Space
+Station gamepad bus and proxies. Additional verified APEX devices join the hide list.
+Only the selected physical controller forwards input and receives feedback.
+
+For prepared launches the engine probes the initial controller inventory before
+signalling Ready. With connected controllers it verifies isolation for all
+identified APEX pads and starts the selected input source first. An empty
+inventory or an unanswered receiver can still start a neutral virtual device.
+When a pad returns, ASB restores that device's pending onboard settings before
+applying the current game profile. The resident device keeps the latest light
+colour and APEX 4/5 trigger settings between attachments. Audio and rumble resume
+with fresh output, as do APEX 6 trigger effects.
+
+Runtime telemetry measures each physical attachment separately. The
+`virtual_rate_source` field identifies `hid_reads` (when verification is
+enabled) or `backend_state_updates` for the existing `virtual_report_rate_hz`
+field. `virtual_state_update_rate_hz` reports the submission rate in both modes.
+
+Turning off the physical controller leaves the virtual DualSense neutral and keeps
+the device instances hidden, including while all controllers are offline. When a
+controller returns, the engine checks the hardware identity again, rescans the
+proxy bus and adds new game interfaces before forwarding input. The engine restores
+the saved HidHide configuration when forced activation ends or the detected game's
+session ends. Live tuning or switching the active APEX keeps the same virtual device.
+
+**Direct CLI sessions.** Use `bridge-triggers --persistent` for the same lifetime.
+Without that flag the timed recovery described below applies.
 
 **Switching the controller off and on.** On an APEX 4, an APEX 5 or, since 1.2.0,
 an APEX 6 Pro, turning the

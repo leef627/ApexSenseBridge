@@ -2,14 +2,121 @@
 #undef NDEBUG
 #endif
 
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "platform/PhysicalControllerIsolation.h"
+#include "platform/SessionControl.h"
+#include <thread>
 
 #include <cassert>
 #include <optional>
 #include <string>
 #include <vector>
 
+// Exercise the real registry format (including the legacy singleton) under the
+// redirected HKCU used by the fixture below. No controllers or drivers needed.
+void testDeferredControllerRecords(HKEY root) {
+    using namespace asb::platform::detail;
+    HKEY key = nullptr;
+    assert(RegCreateKeyExW(root, L"Software\\ApexSenseBridge\\DeferredApexRestoreDevices", 0,
+                           nullptr, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS);
+    RegCloseKey(key);
+    auto writeLegacy = [&](const wchar_t* path, const wchar_t* container, DWORD slot) {
+        assert(RegCreateKeyExW(root, kDeferredApexRestoreRegistryKey.data(), 0, nullptr, REG_OPTION_VOLATILE,
+                               KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS);
+        auto str = [&](const wchar_t* name, std::wstring value) {
+            assert(RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                                  static_cast<DWORD>((value.size()+1)*sizeof(wchar_t))) == ERROR_SUCCESS);
+        };
+        auto number = [&](const wchar_t* name, DWORD value) {
+            assert(RegSetValueExW(key,name,0,REG_DWORD,reinterpret_cast<const BYTE*>(&value),sizeof(value)) == ERROR_SUCCESS);
+        };
+        str(L"ApexVendorPath", path); str(L"ApexContainerId", container);
+        number(L"ApexVendorId",0x37d7); number(L"ApexProductId",0x2501); number(L"ApexUsagePage",0xff00);
+        number(L"OriginalProfileSlot",slot); number(L"OriginalControllerData",1); number(L"OriginalRawData",0);
+        number(L"ProfileRestorePending",1); number(L"InputTransportRestorePending",0); number(L"Version",1);
+
+        RegCloseKey(key);
+    };
+    writeLegacy(L"hid\\pad A", L"container-A", 0);
+    std::string error;
+    std::vector<ApexSettingsRestore> records;
+    assert(readDeferredRecords(records,error) && records.size()==1);
+    auto a = records[0];
+    auto b = a;
+    b.vendorPath = L"hid\\pad B"; b.containerId = L"container-B";
+    // Deliberately use two identical models. Only their identities distinguish them.
+    b.profileSlot = 1;
+    assert(saveDeferredRecord(b,error));
+    a.profileSlot = 3; // a later session must not overwrite A's original slot
+    a.rawData = true;
+    a.inputTransportPending = true;
+    assert(saveDeferredRecord(a,error));
+    assert(readDeferredRecords(records,error) && records.size()==2);
+    assert(records[0].profileSlot==0 && records[0].inputTransportPending && records[0].rawData);
+    assert(records[1].vendorPath==b.vendorPath && records[1].profileSlot==1);
+    assert(settleDeferredRecord(records,0,true,false,error));
+    assert(readDeferredRecords(records,error) && !records[0].profilePending && records[0].inputTransportPending);
+    assert(settleDeferredRecord(records,0,true,true,error));
+    assert(readDeferredRecords(records,error) && records.size()==1 && records[0].vendorPath==b.vendorPath);
+    assert(settleDeferredRecord(records,0,true,true,error));
+    assert(readDeferredRecords(records,error) && records.empty());
+
+    // Reverse return order, including a changed path in the same known container.
+    assert(saveDeferredRecord(a,error) && saveDeferredRecord(b,error));
+    b.vendorPath += L"-reconnected"; b.profileSlot=2;
+    assert(saveDeferredRecord(b,error));
+    assert(readDeferredRecords(records,error) && records.size()==2 && records[1].profileSlot==1);
+    // Recreate the crash window after the V2 commit and before legacy deletion.
+    writeLegacy(a.vendorPath.c_str(), a.containerId.c_str(), 2);
+    assert(readDeferredRecords(records,error) && records.size()==2 && records[0].profileSlot==a.profileSlot);
+    // An older binary can later write another pending record without seeing V2.
+    writeLegacy(L"hid\\pad C", L"container-C", 2);
+    assert(readDeferredRecords(records,error) && records.size()==3 && records[2].profileSlot==2);
+    assert(settleDeferredRecord(records,2,true,true,error));
+    assert(settleDeferredRecord(records,1,true,true,error));
+    assert(readDeferredRecords(records,error) && records.size()==1 && records[0].vendorPath==a.vendorPath);
+    assert(settleDeferredRecord(records,0,true,true,error));
+}
+
+// Redirect HKCU for this process so a regression cannot touch a real marker.
+void testLateWatchdogAndConcurrentRecovery() {
+    using namespace asb::platform;
+    const auto path = L"Software\\ApexSenseBridge-IsolationTest-" + std::to_wstring(GetCurrentProcessId());
+    HKEY root = nullptr, marker = nullptr;
+    assert(RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, REG_OPTION_VOLATILE,
+                           KEY_ALL_ACCESS, nullptr, &root, nullptr) == ERROR_SUCCESS);
+    assert(RegOverridePredefKey(HKEY_CURRENT_USER, root) == ERROR_SUCCESS);
+    testDeferredControllerRecords(root);
+    assert(RegCreateKeyExW(root, detail::kRecoveryRegistryKey.data(), 0, nullptr, REG_OPTION_VOLATILE,
+                           KEY_ALL_ACCESS, nullptr, &marker, nullptr) == ERROR_SUCCESS);
+    const DWORD newerOwner = GetCurrentProcessId();
+    assert(RegSetValueExW(marker, L"OwnerProcessId", 0, REG_DWORD,
+        reinterpret_cast<const BYTE*>(&newerOwner), sizeof(newerOwner)) == ERROR_SUCCESS);
+    std::string error;
+    assert(TemporaryPhysicalControllerIsolation::watchAndRecover(0, {}, error) == 0);
+    // Owner zero cannot be a running process. The obsolete watchdog skipped
+    // the newer marker, without even attempting to parse its recovery payload.
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, kSessionOwnerMutexName);
+    assert(mutex);
+    const auto wait = WaitForSingleObject(mutex, 0);
+    assert(wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED || wait == WAIT_TIMEOUT);
+    std::thread helper([&] {
+        ControllerRecoveryReport report;
+        assert(!TemporaryPhysicalControllerIsolation::recoverPending(report, error));
+        assert(!report.visibilityRestored && error.find("owns controller isolation") != std::string::npos);
+    });
+    helper.join();
+    if (wait != WAIT_TIMEOUT) ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    assert(RegOverridePredefKey(HKEY_CURRENT_USER, nullptr) == ERROR_SUCCESS);
+    RegCloseKey(marker);
+    RegCloseKey(root);
+    assert(RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str()) == ERROR_SUCCESS);
+}
+
 int main() {
+    testLateWatchdogAndConcurrentRecovery();
     using asb::platform::detail::matchesFlydigiSpaceStationInstall;
     using asb::platform::detail::matchesFlydigiVirtualGamepadTopology;
     using asb::platform::detail::matchesFlydigiVirtualGamepadRoot;
@@ -338,6 +445,27 @@ int main() {
         L"HID\\VID_37D7&PID_2501&IG_00\\7&1A2B3C4D&0&0000",
         L"USB\\VID_37D7&PID_2501&MI_00\\6&5E6F7A8B&0&0000",
         L"ROOT\\GENITECH_VIRTUAL_GAMEPAD_DEVICE\\0000"};
+    using asb::platform::detail::retentionAction;
+    using asb::platform::detail::RetentionAction;
+    Targets pinned{hidden[0], hidden[1]};
+    assert(retentionAction(true, false, true, {}, pinned) == RetentionAction::CheckList);
+    assert(retentionAction(false, false, true, {hidden[0]}, pinned) == RetentionAction::Reenable);
+    assert(retentionAction(false, false, true, hidden, pinned) == RetentionAction::Conflict);
+    assert(retentionAction(false, true, true, {}, pinned) == RetentionAction::Conflict);
+    assert(retentionAction(false, false, false, {}, pinned) == RetentionAction::Conflict);
+    assert(retentionAction(false, false, true, {}, {}) == RetentionAction::Conflict);
+    auto offlineRepair = mergeMissingIsolationTargets({hidden[0], L"foreign"}, pinned);
+    assert(offlineRepair && (*offlineRepair == Targets{hidden[0], L"foreign", hidden[1]}));
+
+    // Two physical interfaces plus the verified proxy root survive a period
+    // with no proxy child; the returning proxy collection extends the lease.
+    const Targets withProxy = hidden;
+    assert(retentionAction(false, false, true, {hidden[2]}, withProxy) == RetentionAction::Reenable);
+    auto repaired = mergeMissingIsolationTargets(pinned, withProxy);
+    assert(repaired && *repaired == withProxy);
+    auto withChild = mergeMissingIsolationTargets(withProxy, {hidden[2], L"HID\\proxy-child"});
+    assert(withChild && withChild->size() == 4 && withChild->back() == L"HID\\proxy-child");
+    assert(!mergeMissingIsolationTargets(*withChild, withProxy));
     assert(!mergeMissingIsolationTargets(hidden, hidden));
     assert(!mergeMissingIsolationTargets(
         hidden, {L"usb\\vid_37d7&pid_2501&mi_00\\6&5e6f7a8b&0&0000"}));

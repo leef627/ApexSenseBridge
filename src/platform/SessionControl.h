@@ -10,6 +10,19 @@
 
 namespace asb::platform {
 
+#ifdef _WIN32
+// Recovery helpers acquire the same mutex before touching a previous session's snapshot.
+#ifdef ASB_SESSION_CONTROL_TEST
+#define ASB_SESSION_OBJECT(name) L"Local\\ApexSenseBridge.SessionControlTest." name
+#else
+#define ASB_SESSION_OBJECT(name) L"Local\\ApexSenseBridge.ActiveSession." name
+#endif
+inline constexpr wchar_t kSessionOwnerMutexName[] = ASB_SESSION_OBJECT(L"Owner.v1");
+inline constexpr wchar_t kGlobalStopEventName[] = ASB_SESSION_OBJECT(L"Stop.v1");
+inline constexpr wchar_t kGlobalStoppedEventName[] = ASB_SESSION_OBJECT(L"Stopped.v1");
+#undef ASB_SESSION_OBJECT
+#endif
+
 inline constexpr std::uint32_t kSessionStatusMagic = 0x53425341; // "ASBS"
 inline constexpr std::uint16_t kSessionProtocolVersion = 1;
 inline constexpr std::size_t kSessionStatusSize = 512;
