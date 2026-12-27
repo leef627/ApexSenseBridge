@@ -1652,10 +1652,12 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
                device->takeAsyncWriteError(asyncWriteError);
     };
 
+    const auto attachmentId = resident ? resident->nextChoiceId++ : 0U;
     const auto publishTuning = [&](std::uint32_t requestSequence) {
         if (!sessionTuning) return;
         asb::platform::SessionTuningApplied applied;
         applied.requestSequence = requestSequence;
+        applied.attachmentId = attachmentId;
         applied.triggerStrengthPercent = options.triggerStrengthPercent;
         applied.vibrationStrengthPercent = options.vibrationStrengthPercent;
         applied.gripMute = liveGripMute ? 1U : 0U;
@@ -1707,6 +1709,11 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         }
         publishTuning(request.sequence);
     };
+    if (resident && sessionTuning) {
+        // Drop any old client's outstanding request before announcing this pad.
+        asb::platform::SessionTuningRequest stale;
+        (void)sessionTuning->poll(stale);
+    }
     publishTuning(0);
 
     std::atomic_bool switchReady{false};
@@ -1714,11 +1721,28 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     if (resident) {
         using Choice = asb::platform::VerifiedControllerChoice;
         const auto primary = device->info();
-        const Choice active{resident->nextChoiceId++, apex4 ? 4U : apex5 ? 5U : 6U, primary.path};
+        const Choice active{attachmentId, apex4 ? 4U : apex5 ? 5U : 6U, primary.path};
+        if (sessionTuning) sessionTuning->publishControllers(active.id, {active});
         otherPads = std::jthread([&, primary, active](std::stop_token stop) {
             std::map<std::wstring, Choice> isolated;
-            std::string previousError;
+            std::string previousError, previousRetentionError;
+            auto nextCheck = Clock::now() + std::chrono::seconds(5);
             while (!stop.stop_requested()) {
+                // Space Station can create its bus after launch, without a new APEX.
+                if (Clock::now() >= nextCheck) {
+                    std::string report;
+                    const bool ok = physicalIsolation.verifyRetainedTargets(report);
+                    if (!ok && report != previousRetentionError) {
+                        std::cerr << "Could not verify active controller isolation: " << report << std::endl;
+                    }
+                    previousRetentionError = ok ? std::string{} : report;
+                    if (sessionControl) {
+                        using P = asb::platform::SessionProgress;
+                        if (ok) sessionControl->markProgress(P::IsolationVerified);
+                        else sessionControl->clearProgress(P::IsolationVerified);
+                    }
+                    nextCheck = Clock::now() + std::chrono::seconds(5);
+                }
                 std::string why;
                 const auto candidates = orderedCandidates(why);
                 if (!why.empty()) {
@@ -2063,6 +2087,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     const auto inputSourceStats = physicalStatsSince(physicalTotals(), initialPhysicalStats);
     const auto virtualStats = asb::dualsense::virtualStatsSince(virtualDualSense->stats(), initialVirtualStats);
     if (otherPads.joinable()) {
+        if (sessionTuning) sessionTuning->publishApplied({});
         otherPads.request_stop();
         std::string ignored;
         virtualDualSense->updateInput({}, ignored);

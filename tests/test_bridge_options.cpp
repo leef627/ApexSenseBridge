@@ -47,6 +47,11 @@ int main() {
     auto resident = parse({"--persistent", "--reattach-seconds", "0"});
     assert(resident.succeeded && resident.options.persistent);
     assert(!resident.options.duration);
+    auto combined = parse({"--rumble", "--audio-routing", "--microphone-routing",
+                           "--touchpad-stick-mode", "right", "--persistent", "1"});
+    assert(combined.succeeded && combined.options.deviceIndex == 1 && combined.options.persistent);
+    assert(combined.options.speakerAudioRouting && combined.options.microphoneAudioRouting);
+    assert(combined.options.touchpadStickMode == asb::dualsense::TouchpadStickMode::RightStick);
     using Backend = asb::dualsense::VirtualDualSenseBackend;
     using Profile = asb::dualsense::TouchpadGestureProfile;
     using StickMode = asb::dualsense::TouchpadStickMode;

@@ -2196,6 +2196,10 @@ internal static class TrayLearningTests
             var target = roster.Choices[0];
             Assert(target.Model == "apex5" && target.Path == "pad-A" && SessionControllerRoster.Request(token, target)
                 && view.ReadUInt32(132) == 11u, "Two equal models must remain individually selectable.");
+            Assert(!roster.IsActive(target), "A queued request is not a successful switch.");
+            var reassigned = new SessionControllerRoster { ActiveId = 63 };
+            reassigned.Choices.Add(new SessionControllerChoice { Id = 63, Path = "pad-A", Model = "apex5" });
+            Assert(reassigned.IsActive(target), "Confirm the requested path after the engine assigns a new ID.");
             view.Write(136, 3u);
             Assert(SessionControllerRoster.Read(token) == null, "Do not read a torn roster.");
             view.Write(144, 0u);
@@ -2245,12 +2249,16 @@ internal static class TrayLearningTests
                 view.Write(68, 2u);
                 view.Write(72, 2000u);
                 view.Write(76, 6u);
+                view.Write(80, 43u);
                 view.Write(40, 2u);
                 var applied = client.ReadApplied();
                 Assert(applied != null && applied.RequestSequence == 4u && applied.TriggerStrengthPercent == 10u &&
                     applied.VibrationStrengthPercent == 42u && applied.GripMute && !applied.TriggerEffectsOff &&
                     applied.TouchpadProfile == 3u && applied.ApexProfileSlot == 2u && applied.SampleRateHz == 2000u &&
                     applied.ControllerModel == 6u, "The applied state was not read back correctly.");
+                var next = new SessionTuningChange { AttachmentId = applied.AttachmentId, GripMute = false };
+                Assert(client.Submit(next) && view.ReadUInt32(36) == 43u && next.SubmittedSequence == 6u,
+                    "Live tuning must target the same attachment and return its request sequence.");
                 view.Write(68, 0xFFu);
                 Assert(client.ReadApplied().ApexProfileSlot == null, "An unset APEX slot was reported as a slot.");
             }
@@ -2275,13 +2283,14 @@ internal static class TrayLearningTests
                 VibrationStrengthPercent = Applied.VibrationStrengthPercent, GripMute = Applied.GripMute,
                 TriggerEffectsOff = Applied.TriggerEffectsOff, TouchpadProfile = Applied.TouchpadProfile,
                 ApexProfileSlot = Applied.ApexProfileSlot, SampleRateHz = Applied.SampleRateHz,
-                ControllerModel = Applied.ControllerModel
+                ControllerModel = Applied.ControllerModel, AttachmentId = Applied.AttachmentId
             };
         }
 
         public bool Submit(string token, SessionTuningChange change)
         {
             Submitted.Add(change);
+            change.SubmittedSequence = Applied.RequestSequence + 2;
             if (Acknowledge)
             {
                 if (change.TriggerStrengthPercent.HasValue) Applied.TriggerStrengthPercent = change.TriggerStrengthPercent.Value;
@@ -2289,7 +2298,7 @@ internal static class TrayLearningTests
                 if (change.GripMute.HasValue) Applied.GripMute = change.GripMute.Value;
                 if (change.TriggerEffectsOff.HasValue) Applied.TriggerEffectsOff = change.TriggerEffectsOff.Value;
                 if (change.TouchpadProfile.HasValue) Applied.TouchpadProfile = change.TouchpadProfile.Value;
-                Applied.RequestSequence += 2;
+                Applied.RequestSequence = change.SubmittedSequence;
             }
             return true;
         }
@@ -2378,8 +2387,19 @@ internal static class TrayLearningTests
         Assert(widgetPersistCalls == 1, "A saved change did not persist exactly once through the injected hook.");
 
         backend.Acknowledge = false;
-        reply = WidgetReply(service, "{\"cmd\":\"set\",\"trigger\":30}");
+        reply = WidgetReply(service, "{\"cmd\":\"set\",\"trigger\":30,\"save\":true}");
+        Assert(!(bool)reply["saved"] && widgetPersistCalls == 1, "An unacknowledged write must not be saved.");
         Assert((bool)reply["ok"] && !(bool)reply["acknowledged"], "A missing acknowledgement was reported as applied.");
+
+        var submittedOnline = backend.Submitted.Count;
+        backend.Session.Stages = BridgeSession.PhysicalLostStage;
+        reply = WidgetReply(service, "{\"cmd\":\"status\"}");
+        Assert(!(bool)reply["canSave"] && !reply.ContainsKey("tuning"), "Hide controls during a disconnect.");
+        backend.Session.Stages = 0;
+        backend.Applied = new SessionTuningState();
+        reply = WidgetReply(service, "{\"cmd\":\"set\",\"trigger\":30,\"save\":true}");
+        Assert((string)reply["error"] == "tuning_unavailable" && backend.Submitted.Count == submittedOnline &&
+            widgetPersistCalls == 1 && saved.VibrationStrengthPercent == 70, "Offline edits must preserve game tuning.");
 
         var other = NewWidgetBackend("Playnite", 5);
         var otherSettings = new TraySettings();

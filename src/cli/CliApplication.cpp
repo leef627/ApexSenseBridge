@@ -63,6 +63,8 @@ void printUsage() {
         << "  virtual-ds [--seconds N] [--json] [--viiper PATH] [--virtual-backend NAME]\n"
         << "                               Create a neutral virtual DualSense and count feedback\n"
         << "  bridge-triggers [index] [--seconds N] [--viiper PATH]\n"
+        << "                  [--persistent] Keep one virtual pad across APEX switches and offline periods.\n"
+        << "                  [--reattach-seconds 0..3600] Timed recovery without --persistent.\n"
         << "                  [--telemetry-json PATH]\n"
         << "                  [--xinput-index 0..3]\n"
         << "                  [--rumble]\n"
