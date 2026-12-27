@@ -2206,6 +2206,12 @@ bool TemporaryPhysicalControllerIsolation::verifyRetainedTargets(std::string& re
         owner.phase != kPhaseConfigurationMayHaveChanged) {
         result = "recovery marker ownership changed"; return false;
     }
+    // Keep verified proxy IDs across unplug, and discover new roots even while
+    // the active APEX path is unchanged. Do not hold the driver during enumeration.
+    std::vector<std::wstring> proxies;
+    if (!flydigiVirtualGamepadPaths(proxies, result)) return false;
+    auto expanded = detail::mergeMissingIsolationTargets(impl_->retainedTargets, proxies);
+    if (expanded && !verifyHidHideClassFilters({}, proxies, result)) return false;
     ScopedHandle device;
     if (!openHidHide(device, result, std::chrono::milliseconds(0))) return false;
     std::vector<std::wstring> hidden, allowed;
@@ -2217,7 +2223,7 @@ bool TemporaryPhysicalControllerIsolation::verifyRetainedTargets(std::string& re
                getList(device.get(), kIoctlGetBlacklist, hidden, "device list", result) &&
                getList(device.get(), kIoctlGetWhitelist, allowed, "application list", result);
     };
-    const auto& expected = impl_->retainedTargets;
+    const auto& expected = expanded ? *expanded : impl_->retainedTargets;
     auto sameAllowlist = [&] {
         return !detail::mergeMissingIsolationTargets(allowed, impl_->sessionAllowlist) &&
                !detail::mergeMissingIsolationTargets(impl_->sessionAllowlist, allowed);
@@ -2238,7 +2244,9 @@ bool TemporaryPhysicalControllerIsolation::verifyRetainedTargets(std::string& re
     if (!active || inverse || !sameAllowlist() || detail::mergeMissingIsolationTargets(hidden, expected)) {
         result = "driver did not retain session isolation"; return false;
     }
-    result = "cloak=1 inverse=0 retained=" + std::to_string(expected.size()) +
+    if (expanded) impl_->retainedTargets = std::move(*expanded);
+    impl_->lastVerifiedProxyIds = std::move(proxies);
+    result = "cloak=1 inverse=0 retained=" + std::to_string(impl_->retainedTargets.size()) +
              " physical_ids=" + std::to_string(impl_->lastVerifiedPhysicalIds) +
              " verified_proxy_ids=" + std::to_string(impl_->lastVerifiedProxyIds.size()) +
              " proxy_roots=" + std::to_string(std::count_if(impl_->lastVerifiedProxyIds.begin(),

@@ -22,7 +22,7 @@ struct SessionTuningRequest {
     std::uint32_t triggerEffectsOff = kSessionTuningKeep;
     std::uint32_t touchpadProfile = kSessionTuningKeep;
     std::uint32_t apexProfileSlot = kSessionTuningKeep;
-    std::uint32_t reserved = 0;
+    std::uint32_t attachmentId = 0; // formerly reserved, 0 for pre-picker clients
 };
 static_assert(sizeof(SessionTuningRequest) == 32);
 
@@ -37,7 +37,8 @@ struct SessionTuningApplied {
     std::uint32_t apexProfileSlot = kSessionTuningNoSlot;
     std::uint32_t sampleRateHz = 0;
     std::uint32_t controllerModel = 0;
-    std::uint32_t reserved[2] = {};
+    std::uint32_t attachmentId = 0;
+    std::uint32_t reserved = 0;
 };
 static_assert(sizeof(SessionTuningApplied) == 48);
 

@@ -33,6 +33,7 @@ void writeRequest(SessionTuningBlock* block, const SessionTuningRequest& request
     block->request.triggerEffectsOff = request.triggerEffectsOff;
     block->request.touchpadProfile = request.touchpadProfile;
     block->request.apexProfileSlot = request.apexProfileSlot;
+    block->request.attachmentId = request.attachmentId;
     sequence.store(expected + 2U);
 }
 
@@ -157,6 +158,20 @@ void testRoundTrip() {
 
     tuning->publishApplied(applied);
     assert(block->applied.sequence == firstSequence + 2U);
+
+    applied.attachmentId = 21;
+    tuning->publishApplied(applied);
+    assert(block->applied.attachmentId == 21U);
+    second.attachmentId = 21;
+    writeRequest(block, second);
+    assert(tuning->poll(polled) && polled.attachmentId == 21U);
+    writeRequest(block, second);
+    applied.attachmentId = 22; // even when both pads are the same model
+    tuning->publishApplied(applied);
+    assert(!tuning->poll(polled));
+    tuning->publishApplied({});
+    writeRequest(block, second);
+    assert(!tuning->poll(polled));
 
     auto* pickerView = static_cast<std::uint32_t*>(
         MapViewOfFile(clientMapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0));

@@ -60,11 +60,15 @@ public:
         copy.triggerEffectsOff = loadField(source.triggerEffectsOff);
         copy.touchpadProfile = loadField(source.touchpadProfile);
         copy.apexProfileSlot = loadField(source.apexProfileSlot);
+        copy.attachmentId = loadField(source.attachmentId);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (sequence.load(std::memory_order_relaxed) != before) return false;
 
         copy.sequence = before;
         lastSequence_ = before;
+        // The same virtual device can outlive a physical controller or a switch.
+        if (copy.attachmentId && copy.attachmentId != loadField(block_->tuning.applied.attachmentId))
+            return false;
         request = copy;
         return true;
     }
@@ -107,6 +111,7 @@ public:
         storeField(target.apexProfileSlot, applied.apexProfileSlot);
         storeField(target.sampleRateHz, applied.sampleRateHz);
         storeField(target.controllerModel, applied.controllerModel);
+        storeField(target.attachmentId, applied.attachmentId);
         sequence.store(odd + 1U, std::memory_order_release);
     }
 

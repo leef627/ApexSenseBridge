@@ -297,7 +297,9 @@ namespace ApexSenseBridgeTray.Services
                     if (applied == null || applied.ControllerModel == 0) return false;
                     var model = applied.ControllerModel == 6 ? "apex6" : applied.ControllerModel == 4 ? "apex4" : "apex5";
                     var change = settings.BuildLiveTuning(gameTitle, model);
-                    return change != null && client.Submit(change);
+                    if (change == null) return false;
+                    change.AttachmentId = applied.AttachmentId;
+                    return client.Submit(change);
                 }
             }
             catch

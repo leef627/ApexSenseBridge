@@ -10,6 +10,8 @@ namespace ApexSenseBridge.Common
 {
     internal sealed class SessionTuningChange
     {
+        public uint AttachmentId { get; set; }
+        public uint SubmittedSequence { get; set; }
         public uint? TriggerStrengthPercent { get; set; }
         public uint? VibrationStrengthPercent { get; set; }
         public bool? GripMute { get; set; }
@@ -21,6 +23,7 @@ namespace ApexSenseBridge.Common
     internal sealed class SessionTuningState
     {
         public uint RequestSequence { get; set; }
+        public uint AttachmentId { get; set; }
         public uint TriggerStrengthPercent { get; set; }
         public uint VibrationStrengthPercent { get; set; }
         public bool GripMute { get; set; }
@@ -52,6 +55,13 @@ namespace ApexSenseBridge.Common
         internal static SessionControllerRoster Read(string token)
         {
             return Access(token, null);
+        }
+
+        internal bool IsActive(SessionControllerChoice choice)
+        {
+            // The active ID is allocated after initialization and may differ from the picker ID.
+            return choice != null && ActiveId != 0 && Choices.Exists(c =>
+                c.Id == ActiveId && c.Path == choice.Path && c.Model == choice.Model);
         }
 
         internal static bool Request(string token, SessionControllerChoice choice)
@@ -184,8 +194,10 @@ namespace ApexSenseBridge.Common
                     view.Write(RequestOffset + 16, FlagValue(change.TriggerEffectsOff));
                     view.Write(RequestOffset + 20, change.TouchpadProfile ?? Keep);
                     view.Write(RequestOffset + 24, change.ApexProfileSlot ?? Keep);
+                    view.Write(RequestOffset + 28, change.AttachmentId);
                     Thread.MemoryBarrier();
                     view.Write(RequestOffset, odd + 1u);
+                    change.SubmittedSequence = odd + 1u;
                     return true;
                 }
                 finally { writerLock.ReleaseMutex(); }
@@ -209,7 +221,8 @@ namespace ApexSenseBridge.Common
                     TriggerEffectsOff = view.ReadUInt32(AppliedOffset + 20) == 1u,
                     TouchpadProfile = view.ReadUInt32(AppliedOffset + 24),
                     SampleRateHz = view.ReadUInt32(AppliedOffset + 32),
-                    ControllerModel = view.ReadUInt32(AppliedOffset + 36)
+                    ControllerModel = view.ReadUInt32(AppliedOffset + 36),
+                    AttachmentId = view.ReadUInt32(AppliedOffset + 40)
                 };
                 var slot = view.ReadUInt32(AppliedOffset + 28);
                 state.ApexProfileSlot = slot == NoSlot ? (uint?)null : slot;

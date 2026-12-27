@@ -1435,8 +1435,26 @@ namespace ApexSenseBridgeTray
             OpenControllerPicker();
         }
 
-        private void OpenControllerPicker()
+        private bool switchingController;
+
+        private async Task<bool> WaitForControllerAsync(string token, SessionControllerChoice target)
         {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (IsLoaded && timer.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                await Task.Delay(150);
+                var current = BridgeSession.ReadActiveSession();
+                if (current == null || current.Token != token) return false;
+                if (current.Phase != SessionPhase.Ready || current.ControllerLost) continue;
+                var roster = SessionControllerRoster.Read(token);
+                if (roster != null && roster.IsActive(target)) return true;
+            }
+            return false;
+        }
+
+        private async void OpenControllerPicker()
+        {
+            if (switchingController) return;
             if (controllerDetection == null || settings == null) return;
             var list = controllerDetection.Controllers;
             if (list.Count < 2) return;
@@ -1458,11 +1476,18 @@ namespace ApexSenseBridgeTray
             if (roster != null)
             {
                 var target = roster.Choices.Find(c => c.Path == picker.SelectedKey);
-                if (!SessionControllerRoster.Request(session.Token, target))
+                switchingController = true;
+                try
                 {
-                    MessageBox.Show(this, LocalizationManager.Get("Loc_ControllerPickerNotResponding"));
-                    return;
+                    if (!SessionControllerRoster.Request(session.Token, target) ||
+                        !await WaitForControllerAsync(session.Token, target))
+                    {
+                        if (IsLoaded) MessageBox.Show(this, LocalizationManager.Get("Loc_ControllerPickerNotResponding"));
+                        return;
+                    }
+                    if (!IsLoaded) return;
                 }
+                finally { switchingController = false; }
             }
             else if (BridgeInUse()) return;
             settings.SelectedControllerKey = picker.SelectedKey;
