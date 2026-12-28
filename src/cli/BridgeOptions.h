@@ -83,6 +83,18 @@ struct BridgeCommandOptions {
     asb::platform::rear::RearButtonBindings rearButtonBindings{};
 };
 
+// VIIPER uses waveform capture to pace USB audio, even while no pad is attached.
+[[nodiscard]] inline dualsense::VirtualDualSenseOptions bridgeBackendOptions(
+    const BridgeCommandOptions& options, bool apex6Pro) {
+    dualsense::VirtualDualSenseOptions backend;
+    backend.viiperExecutable = options.viiperExecutable;
+    backend.backend = options.virtualBackend;
+    backend.captureAudioHapticsWaveform = true;
+    backend.captureAudioHapticsWaveform2k =
+        apex6Pro && options.routeRumble && options.apex6SampleRateHz == 2000;
+    return backend;
+}
+
 [[nodiscard]] bool applyControllerCalibration(
     BridgeCommandOptions& options, std::string_view verifiedModel, std::string& error);
 

@@ -443,6 +443,8 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     startup.enter("physical-input");
     constexpr bool kApex6MotionRouting = true;
     std::unique_ptr<asb::ApexMotionDiagnosticGuard> apex6MotionRouting;
+    // A newly attached pad must supply its own trigger sample before parking.
+    if (resident && apex6Pro) asb::flydigi::apex6::clearVendorTriggerSample();
     if (apex6Pro && kApex6MotionRouting) {
         apex6MotionRouting = std::make_unique<asb::ApexMotionDiagnosticGuard>(*device);
         std::string motionError;
@@ -578,12 +580,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         std::cerr << message << '\n';
         return failSession(16, message);
     }
-    asb::dualsense::VirtualDualSenseOptions backendOptions{};
-    backendOptions.viiperExecutable = std::move(options.viiperExecutable);
-    backendOptions.backend = options.virtualBackend;
-    backendOptions.captureAudioHapticsWaveform = true;
-    backendOptions.captureAudioHapticsWaveform2k =
-        apex6Pro && options.routeRumble && options.apex6SampleRateHz == 2000;
+    auto backendOptions = bridgeBackendOptions(options, apex6Pro);
     asb::dualsense::FeedbackRouter localFeedback;
     auto& feedbackRouter = resident ? resident->feedback : localFeedback;
     std::unique_ptr<asb::dualsense::VirtualDualSense> virtualDualSense;
@@ -2876,10 +2873,8 @@ int commandBridgeTriggers(int argc, char** argv) {
     }
 
     ResidentPad host;
-    asb::dualsense::VirtualDualSenseOptions backendOptions{};
-    backendOptions.viiperExecutable = options.viiperExecutable;
-    backendOptions.backend = options.virtualBackend;
-    host.backend = asb::dualsense::createVirtualDualSense(std::move(backendOptions));
+    const auto idleOptions = bridgeBackendOptions(options, false);
+    host.backend = asb::dualsense::createVirtualDualSense(idleOptions);
     std::string audioError;
     if (!host.audio.capture(audioError)) std::cerr << "Default audio snapshot: " << audioError << '\n';
     asb::dualsense::VirtualDualSenseBaseline baseline(snapshotDualSensePaths());
@@ -2929,6 +2924,8 @@ int commandBridgeTriggers(int argc, char** argv) {
         return retainedVerified;
     };
     auto waiting = [&]() {
+        host.backend->setWaveformCapture(idleOptions.captureAudioHapticsWaveform,
+                                         idleOptions.captureAudioHapticsWaveform2k);
         if (!host.backend->updateInput({}, error)) return false;
         if (sessionTuning) sessionTuning->publishApplied({});
         if (sessionControl) {
@@ -3010,7 +3007,6 @@ int commandBridgeTriggers(int argc, char** argv) {
             const int result = runPhysicalSession(std::move(controllerOptions), globalSessionStop.get(),
                 sessionControl.get(), sessionTuning.get(), std::move(device), &host, stopped);
             if (!host.activationReady) return result; // physical startup already published the failure
-            host.backend->setWaveformCapture(false, false);
             if (result) retryAfter[path] = Clock::now() + std::chrono::seconds(2);
             if (stopped()) break;
             if (!waiting()) return failSession(7,error);

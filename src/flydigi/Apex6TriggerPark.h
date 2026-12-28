@@ -36,6 +36,10 @@ inline void noteVendorTriggerSample(std::chrono::steady_clock::time_point at) no
     vendorTriggerSampleState().store(at.time_since_epoch().count(), std::memory_order_release);
 }
 
+inline void clearVendorTriggerSample() noexcept {
+    vendorTriggerSampleState().store(0, std::memory_order_release);
+}
+
 inline bool vendorTriggersLive(std::chrono::steady_clock::time_point now) noexcept {
     const auto sample = vendorTriggerSampleState().load(std::memory_order_acquire);
     if (sample == 0) return false;

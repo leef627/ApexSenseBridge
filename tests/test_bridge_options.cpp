@@ -47,6 +47,18 @@ int main() {
     auto resident = parse({"--persistent", "--reattach-seconds", "0"});
     assert(resident.succeeded && resident.options.persistent);
     assert(!resident.options.duration);
+    auto residentAudio = resident.options;
+    for (bool rumble : {false, true}) {
+        residentAudio.routeRumble = rumble;
+        for (unsigned hz : {1000U, 2000U}) {
+            residentAudio.apex6SampleRateHz = hz;
+            const auto idleOrApex45 = asb::cli::bridgeBackendOptions(residentAudio, false);
+            const auto apex6 = asb::cli::bridgeBackendOptions(residentAudio, true);
+            assert(idleOrApex45.captureAudioHapticsWaveform && !idleOrApex45.captureAudioHapticsWaveform2k);
+            assert(apex6.captureAudioHapticsWaveform);
+            assert(apex6.captureAudioHapticsWaveform2k == (rumble && hz == 2000));
+        }
+    }
     auto combined = parse({"--rumble", "--audio-routing", "--microphone-routing",
                            "--touchpad-stick-mode", "right", "--persistent", "1"});
     assert(combined.succeeded && combined.options.deviceIndex == 1 && combined.options.persistent);
