@@ -35,7 +35,9 @@ $box.Text = "150"
 $box.GetBindingExpression([Windows.Controls.TextBox]::TextProperty).UpdateSource()
 if ($settings.VibrationStrengthPercent -ne 150) { throw "Playnite did not update the gain setting." }
 $builder = $plugin.GetType("ApexSenseBridge.Common.BridgeArguments").GetMethod("Build")
-$arguments = $builder.Invoke($null, @("none", $true, [int]12, $false, [int]0, [int]100, [int]$settings.VibrationStrengthPercent, [int]100, [int]100, $true))
+$parameters = @("none", $true, [int]12, $false, [int]0, [int]100, [int]$settings.VibrationStrengthPercent, [int]100, [int]100, $true)
+while ($parameters.Length -lt $builder.GetParameters().Length) { $parameters += [Type]::Missing }
+$arguments = $builder.Invoke($null, $parameters)
 if (-not $arguments.Contains("--vibration-strength 150")) { throw "Playnite arguments lost the gain." }
 if ($arguments.Contains("--no-zone-emulation")) { throw "Playnite arguments disabled the trigger emulation by default." }
 if ($settings.ZoneEmulation -ne $true -or $legacy.ZoneEmulation -ne $true) { throw "Trigger emulation is not enabled by default." }
@@ -49,6 +51,29 @@ $enginePlugin = [Runtime.Serialization.FormatterServices]::GetUninitializedObjec
 $enginePluginType.GetField("settings", $flags).SetValue($enginePlugin, $vm)
 $profile = [Activator]::CreateInstance($plugin.GetType("ApexSenseBridge.GameBridgeProfile"))
 $launchArguments = $enginePluginType.GetMethod("BuildBridgeArguments", $flags).Invoke($enginePlugin, @($profile))
+if (-not $launchArguments.Contains("--persistent")) {throw "Playnite did not request a persistent controller."}
 if (-not $launchArguments.Contains("--vibration-strength 150")) { throw "Actual Playnite launch lost the gain." }
 if (-not $launchArguments.Contains("--no-zone-emulation")) { throw "Actual Playnite launch ignored the disabled trigger emulation." }
+$prefsType = $enginePluginType.GetNestedType("BridgePreferences", [Reflection.BindingFlags]"NonPublic")
+$preferences = $deserialize.Invoke($serializer, @('{"VirtualControllerType":"auto","XboxPadGames":["Alpha"],"AutoTakeover":false,"XboxGyroAim":false,"AudioHapticsGames":{"Alpha":true}}', $prefsType))
+$profile.GameName = "Alpha"
+$enginePluginType.GetField("preferences", $flags).SetValue($enginePlugin, $preferences)
+$enginePluginType.GetField("useResonance", $flags).SetValue($enginePlugin, $true)
+function Get-PlayniteArguments { $enginePluginType.GetMethod("BuildBridgeArguments", $flags).Invoke($enginePlugin, @($profile)) }
+$launch = Get-PlayniteArguments
+foreach ($option in "--persistent","--no-auto-takeover","--no-xbox-gyro","--virtual-pad xbox","--audio-haptics") {
+    if (!$launch.Contains($option)) { throw "Missing single controller argument $option" }
+}
+$preferences.DualBridgeEnabled = $true
+$launch = Get-PlayniteArguments
+if (!$launch.StartsWith("bridge-dual ") -or $launch -match 'persistent|virtual-pad|audio-haptics|no-rumble-mirror') {
+    throw "Playnite dual mode did not isolate the two children"
+}
+$preferences.DualBridgeEnabled = $false
+$preferences.VirtualControllerType = "dualsense"
+$preferences.PersistentVirtualController = $false
+$launch = Get-PlayniteArguments
+if (!$launch.StartsWith("bridge-triggers ") -or $launch -match 'persistent|virtual-pad|no-auto-takeover') {
+    throw "Playnite fixed or nonpersistent preference failed"
+}
 Write-Output "PASS: Playnite gain and trigger emulation defaults, legacy migration, persistence, WPF binding and engine arguments."

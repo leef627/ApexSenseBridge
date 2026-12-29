@@ -21,6 +21,54 @@ namespace ApexSenseBridge
         private BridgeSession activeSession;
         private Guid activeGameId;
         private WidgetHost widgetHost;
+        private Timer attachmentTimer;
+        private uint lastAttachment;
+        private bool tuningSent;
+        private BridgePreferences preferences;
+        private bool useResonance;
+
+        // Read only controller and game preferences. Never write the Tray's settings.
+        private sealed class GameForces
+        {
+            public int TriggerStrengthPercent { get; set; } = 100;
+            public int VibrationStrengthPercent { get; set; } = 100;
+        }
+
+        private sealed class BridgePreferences : VirtualControllerPreferences
+        {
+            public string SelectedControllerKey { get; set; }
+            public bool AudioHapticsEnabled { get; set; } = true;
+            public bool AudioHapticsKeepGameVibration { get; set; } = true;
+            public int AudioHapticsStrengthPercent { get; set; } = 100;
+            public int AudioHapticsHoovesPercent { get; set; } = 80;
+            public int AudioHapticsDelayMs { get; set; } = 104;
+            public Dictionary<string, bool> AudioHapticsGames { get; set; }
+            public Dictionary<string, GameForces> GameTunings { get; set; }
+            public bool ExtendedVibrationAcknowledged { get; set; }
+
+            internal static BridgePreferences Load()
+            {
+                var path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ApexSenseBridge", "tray_settings.json");
+                try
+                {
+                    if (System.IO.File.Exists(path))
+                        return new System.Web.Script.Serialization.JavaScriptSerializer()
+                            .Deserialize<BridgePreferences>(System.IO.File.ReadAllText(path)) ?? new BridgePreferences();
+                }
+                catch (Exception ex) { logger.Warn(ex, "Could not read controller preferences."); }
+                return new BridgePreferences();
+            }
+
+            internal bool Resonance(string game, bool supported)
+            {
+                if (DualBridgeEnabled) return false;
+                if (AudioHapticsGames != null)
+                    foreach (var pair in AudioHapticsGames)
+                        if (string.Equals(pair.Key, game, StringComparison.OrdinalIgnoreCase)) return pair.Value;
+                return AudioHapticsEnabled && !supported;
+            }
+        }
 
         public override Guid Id { get; } = Guid.Parse("e41b1737-6753-4b59-bc65-4fdd6a7df7f4");
 
@@ -173,12 +221,18 @@ namespace ApexSenseBridge
                     return;
                 }
 
+                preferences = BridgePreferences.Load();
+                BridgeProfileType detectedProfile;
+                string catalogReason;
+                useResonance = preferences.Resonance(args.Game.Name,
+                    SupportedGameCatalog.TryResolve(args.Game, out detectedProfile, out catalogReason));
                 var arguments = BuildBridgeArguments(profile);
                 string error;
                 var session = BridgeSession.TryStart(
                     bridgeExecutable,
                     arguments,
-                    TimeSpan.FromSeconds(settings.Settings.InitializationTimeoutSeconds),
+                    TimeSpan.FromSeconds(Math.Max(30, settings.Settings.InitializationTimeoutSeconds) +
+                        (preferences.DualBridgeEnabled ? 45 : 0)),
                     msg => logger.Info(msg),
                     msg => logger.Error(msg),
                     out error, args.Game.Name, profile.ProfileType + " / APEX " + profile.ApexProfileSlot);
@@ -192,6 +246,67 @@ namespace ApexSenseBridge
                 activeGameId = args.Game.Id;
                 logger.Info($"ApexSenseBridge ready for {args.Game.Name} ({args.Game.Id}).");
             }
+        }
+
+        public override void OnGameStarted(OnGameStartedEventArgs args)
+        {
+            base.OnGameStarted(args);
+            uint pid;
+            uint.TryParse(Convert.ToString(args.StartedProcessId), out pid);
+            lock (sessionLock)
+            {
+                if (activeSession == null || activeGameId != args.Game.Id || preferences.DualBridgeEnabled) return;
+                var owned = activeSession;
+                var title = args.Game.Name;
+                tuningSent = false;
+                attachmentTimer?.Dispose();
+                attachmentTimer = new Timer(_ => TuneAttachment(owned, title, pid), null, 0, 750);
+            }
+        }
+
+        private void TuneAttachment(BridgeSession owned, string game, uint pid)
+        {
+            try
+            {
+                lock (sessionLock)
+                {
+                    if (activeSession != owned || owned.ProcessId == 0) return;
+                    var session = BridgeSession.ReadActiveSession();
+                    if (session == null || session.EngineProcessId != owned.ProcessId || session.ControllerLost ||
+                        session.Phase != SessionPhase.Ready) return;
+                    using (var client = SessionTuningClient.Open(session.Token))
+                    {
+                        var applied = client?.ReadApplied();
+                        if (applied == null || applied.ControllerModel == 0 ||
+                            (tuningSent && lastAttachment == applied.AttachmentId)) return;
+                        var change = new SessionTuningChange { AttachmentId = applied.AttachmentId };
+                        if (preferences.GameTunings != null)
+                        {
+                            foreach (var entry in preferences.GameTunings)
+                            {
+                                if (entry.Value == null || !string.Equals(entry.Key, game, StringComparison.OrdinalIgnoreCase)) continue;
+                                var six = applied.ControllerModel == 6;
+                                var high = preferences.ExtendedVibrationAcknowledged;
+                                change.TriggerStrengthPercent = (uint)Math.Max(0, Math.Min(six && high ? 200 : 100,
+                                    entry.Value.TriggerStrengthPercent));
+                                change.VibrationStrengthPercent = (uint)Math.Max(0, Math.Min(six && !high ? 100 : 200,
+                                    entry.Value.VibrationStrengthPercent));
+                                break;
+                            }
+                        }
+                        if (applied.ControllerModel == 6 && applied.AudioHapticsSupported)
+                        {
+                            change.AudioHaptics = useResonance;
+                            change.AudioHapticsProcessId = pid;
+                        }
+                        if ((change.AudioHaptics.HasValue || change.TriggerStrengthPercent.HasValue) &&
+                            !client.Submit(change)) return;
+                        lastAttachment = applied.AttachmentId;
+                        tuningSent = true;
+                    }
+                }
+            }
+            catch (Exception ex) { logger.Warn(ex, "Could not refresh bridge tuning."); }
         }
 
         public override void OnGameStopped(OnGameStoppedEventArgs args)
@@ -420,7 +535,8 @@ namespace ApexSenseBridge
                     gestureProfile = "none";
                     break;
             }
-            return BridgeArguments.Build(
+            var prefs = preferences ?? new BridgePreferences();
+            var arguments = BridgeArguments.Build(
                 gestureProfile,
                 settings.Settings.EnableRumble,
                 settings.Settings.HapticThresholdPercent,
@@ -431,7 +547,18 @@ namespace ApexSenseBridge
                 settings.Settings.Apex4GyroStrengthPercent,
                 settings.Settings.Apex4GyroYawStrengthPercent,
                 settings.Settings.ZoneEmulation,
-                settings.Settings.LightbarBrightnessPercent);
+                settings.Settings.LightbarBrightnessPercent,
+                audioHaptics: useResonance && !prefs.DualBridgeEnabled,
+                audioHapticsStrengthPercent: prefs.AudioHapticsStrengthPercent,
+                audioHapticsDelayMs: prefs.AudioHapticsDelayMs,
+                audioHapticsHoovesPercent: prefs.AudioHapticsHoovesPercent,
+                audioHapticsKeepGameVibration: prefs.AudioHapticsKeepGameVibration);
+            arguments = prefs.SelectCommand(arguments) + prefs.PadArguments(prefs.ResolveXbox(profile.GameName));
+            if (prefs.IsPersistent && !string.IsNullOrWhiteSpace(prefs.SelectedControllerKey) &&
+                prefs.SelectedControllerKey.StartsWith(@"\\?\hid#", StringComparison.OrdinalIgnoreCase) &&
+                prefs.SelectedControllerKey.IndexOf('"') < 0)
+                arguments += " --device-path \"" + prefs.SelectedControllerKey + "\"";
+            return arguments;
         }
 
         private static string Mark(bool selected)
@@ -545,6 +672,8 @@ namespace ApexSenseBridge
                 {
                     return;
                 }
+                attachmentTimer?.Dispose();
+                attachmentTimer = null;
                 session = activeSession;
                 activeSession = null;
                 activeGameId = Guid.Empty;
