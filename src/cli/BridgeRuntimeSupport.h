@@ -81,6 +81,8 @@ struct AudioHapticTestValues {
 [[nodiscard]] std::vector<std::uint8_t> readAudioHapticModel(
     const std::filesystem::path& requested, std::filesystem::path& found);
 
+asb::platform::PhysicalInputSourceStats physicalStatsSince(
+    asb::platform::PhysicalInputSourceStats end, const asb::platform::PhysicalInputSourceStats& start) noexcept;
 void accumulatePhysicalInputStats(asb::platform::PhysicalInputSourceStats& total,
                                   const asb::platform::PhysicalInputSourceStats& added) noexcept;
 

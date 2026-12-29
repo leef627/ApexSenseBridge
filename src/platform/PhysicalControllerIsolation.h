@@ -41,12 +41,19 @@ public:
                   std::optional<std::uint8_t> originalApexProfile,
                   std::string& error,
                   const std::function<bool()>& stopRequested = {});
+    // Share one visibility snapshot across physical attachments. Only the selected
+    // controller owns profile/routing recovery; other verified pads add game paths.
+    bool bindVerifiedController(const HidDeviceInfo&, std::string_view token,
+                                std::optional<std::uint8_t> originalSlot, std::string& error,
+                                const std::function<bool()>& stopped = {});
+    bool releaseControllerSettings(std::string& error, bool absent = false) noexcept;
     bool armApexInputTransportRestore(bool originalControllerData,
                                       bool originalRawData,
                                       std::string& error) noexcept;
     bool confirmApexProfileRestored(std::string& error) noexcept;
     bool refreshTargets(const HidDeviceInfo& apexInterface,
                         std::string& error) noexcept;
+    bool verifyRetainedTargets(std::string& result);
     bool restore(std::string& error, bool controllerAbsent = false) noexcept;
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] bool recoveredStaleIsolation() const noexcept;
@@ -161,6 +168,14 @@ inline constexpr std::wstring_view kDeferredApexRestoreRegistryKey =
     std::optional<std::uint32_t> currentOwnerProcessId,
     std::uint32_t expectedOwnerProcessId) noexcept;
 
+#ifdef _WIN32
+// Call under the bridge session ownership mutex, including watchdog and RunOnce recovery.
+bool readDeferredRecords(std::vector<ApexSettingsRestore>& records, std::string& error);
+bool saveDeferredRecord(const ApexSettingsRestore& pending, std::string& error);
+bool settleDeferredRecord(std::vector<ApexSettingsRestore>& records, std::size_t index,
+                          bool profileRestored, bool transportRestored, std::string& error);
+#endif
+
 [[nodiscard]] bool mergeDeferredApexRestore(
     std::optional<ApexSettingsRestore>& deferred,
     const ApexSettingsRestore& pending);
@@ -172,6 +187,11 @@ inline constexpr std::wstring_view kDeferredApexRestoreRegistryKey =
 [[nodiscard]] std::optional<std::vector<std::wstring>> mergeMissingIsolationTargets(
     const std::vector<std::wstring>& current,
     const std::vector<std::wstring>& required);
+
+// A session may re-enable its own cloak only for the remembered APEX devices.
+enum class RetentionAction { CheckList, Reenable, Conflict };
+RetentionAction retentionAction(bool active, bool inverse, bool sameAllowlist,
+    const std::vector<std::wstring>& current, const std::vector<std::wstring>& retained);
 
 // HidHide's control device accepts one client at a time, so another
 // application that configures HidHide (DSX, DS4Windows, the HidHide

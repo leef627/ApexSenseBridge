@@ -29,7 +29,14 @@ public:
             rightTrigger_.reset();
             leftTrigger_.reset();
         }
-        replayLocked();
+        replayLocked(true);
+    }
+
+    // A later APEX 4/5 can still use the current game effects after a 6 Pro.
+    void attachResident(Sink sink, bool replayTriggers) {
+        std::lock_guard lock(mutex_);
+        sink_ = std::move(sink);
+        if (sink_) replayLocked(replayTriggers);
     }
 
     void detach() {
@@ -60,8 +67,8 @@ private:
         }
     }
 
-    void replayLocked() {
-        if (rightTrigger_ || leftTrigger_) {
+    void replayLocked(bool replayTriggers) {
+        if (replayTriggers && (rightTrigger_ || leftTrigger_)) {
             DualSenseFeedback frame{};
             frame.kind = FeedbackKind::HidOutput;
             if (rightTrigger_) {

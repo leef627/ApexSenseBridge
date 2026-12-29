@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace asb::platform {
 
@@ -116,13 +117,29 @@ struct SessionTuningAudioChange {
     const SessionTuningAudio& audio,
     const SessionTuningLimits& limits) noexcept;
 
+struct VerifiedControllerChoice {
+    std::uint32_t id;
+    std::uint32_t model;
+    std::wstring path;
+};
+
+// Versioned tail. The original 128 bytes are shared with stock 1.3.0 clients.
+inline constexpr std::uint32_t kResidentMagic = 0x31425352; // RSB1
+inline constexpr std::uint32_t kResidentVersion = 1;
+inline constexpr std::size_t kResidentRosterChars = 32768;
+inline constexpr std::size_t kResidentBytes = 44 + 2 * kResidentRosterChars;
+
 class SessionTuning {
 public:
     virtual ~SessionTuning() = default;
 
     [[nodiscard]] virtual bool poll(SessionTuningRequest& request,
                                     SessionTuningAudio& audio) noexcept = 0;
-    virtual void publishApplied(const SessionTuningApplied& applied) noexcept = 0;
+    virtual void publishApplied(const SessionTuningApplied& applied, std::uint32_t attachmentId = 0) noexcept = 0;
+    virtual void publishControllers(std::uint32_t activeId,
+                                    const std::vector<VerifiedControllerChoice>& choices,
+                                    std::uint32_t confirmedId = 0) = 0;
+    virtual std::uint32_t takeControllerRequest() noexcept = 0;
     virtual void publishBattery(std::uint32_t state) noexcept = 0;
 };
 

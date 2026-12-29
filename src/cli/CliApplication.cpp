@@ -67,6 +67,7 @@ void printUsage() {
         << "  virtual-ds [--seconds N] [--json] [--viiper PATH] [--virtual-backend NAME]\n"
         << "                               Create a neutral virtual DualSense and count feedback\n"
         << "  bridge-triggers [index | --device-path PATH] [--seconds N] [--viiper PATH]\n"
+        << "                  [--persistent] [--no-auto-takeover] [--no-xbox-gyro]\n"
         << "                  [--telemetry-json PATH]\n"
         << "                  [--xinput-index 0..3]\n"
         << "                  [--rumble]\n"

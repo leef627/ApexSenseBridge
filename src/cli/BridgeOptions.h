@@ -40,6 +40,9 @@ struct BridgeCommandOptions {
     asb::dualsense::VirtualDualSenseBackend virtualBackend =
         asb::dualsense::VirtualDualSenseBackend::Auto;
     bool virtualXbox = false;
+    bool persistent = false;
+    bool autoTakeover = true;
+    bool xboxGyro = true;
     bool routeRumble = false;
     bool syncLightbar = false;
     // Upper limit for the synchronized lightbar; the saved profile brightness
@@ -96,6 +99,20 @@ struct BridgeCommandOptions {
     std::array<std::optional<ControllerCalibration>, 3> controllerCalibrations;
     asb::platform::rear::RearButtonBindings rearButtonBindings{};
 };
+
+// VIIPER uses waveform capture to pace USB audio, even while no pad is attached.
+[[nodiscard]] inline dualsense::VirtualDualSenseOptions bridgeBackendOptions(
+    const BridgeCommandOptions& options, bool apex6Pro) {
+    dualsense::VirtualDualSenseOptions backend;
+    backend.viiperExecutable = options.viiperExecutable;
+    backend.backend = options.virtualBackend;
+    backend.virtualIdentity = options.virtualIdentity;
+    backend.xboxGyro = options.xboxGyro;
+    backend.captureAudioHapticsWaveform = true;
+    backend.captureAudioHapticsWaveform2k =
+        apex6Pro && options.routeRumble && options.apex6SampleRateHz == 2000;
+    return backend;
+}
 
 [[nodiscard]] bool applyControllerCalibration(
     BridgeCommandOptions& options, std::string_view verifiedModel, std::string& error);

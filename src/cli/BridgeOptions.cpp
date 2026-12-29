@@ -93,6 +93,12 @@ bool parseBridgeOptions(int argc, char** argv, BridgeCommandOptions& options,
                 error = "--seconds requires an integer from 1 to 86400.";
                 return false;
             }
+        } else if (value == "--persistent") {
+            options.persistent = true;
+        } else if (value == "--no-auto-takeover") {
+            options.autoTakeover = false;
+        } else if (value == "--no-xbox-gyro") {
+            options.xboxGyro = false;
         } else if (value == "--reattach-seconds") {
             const auto rangeError = "--reattach-seconds requires an integer from 0 to " +
                                     std::to_string(kMaximumReattachWindow.count()) + ".";
@@ -521,6 +527,10 @@ bool parseBridgeOptions(int argc, char** argv, BridgeCommandOptions& options,
         error = "--virtual-pad xbox requires the integrated backend.";
         return false;
     }
+    if (options.parallelChild && options.persistent) {
+        error = "A dual-bridge child cannot own a persistent session.";
+        return false;
+    }
     if (options.hapticThresholdExplicit && !options.routeRumble) {
         error = "--haptic-threshold requires --rumble.";
         return false;
@@ -563,7 +573,7 @@ bool parseBridgeOptions(int argc, char** argv, BridgeCommandOptions& options,
 
 std::string_view bridgeCommandUsage() noexcept {
     return "Usage: ApexSenseBridge bridge-triggers [index] [--seconds N] "
-           "[--reattach-seconds 0..3600] [--viiper PATH] [--virtual-backend auto|integrated|sidecar] "
+           "[--persistent] [--no-auto-takeover] [--no-xbox-gyro] [--reattach-seconds 0..3600] [--viiper PATH] [--virtual-backend auto|integrated|sidecar] "
            "[--virtual-pad dualsense|xbox] "
            "[--telemetry-json PATH] [--xinput-index 0..3] [--rumble] "
            "[--no-zone-emulation] [--sync-lightbar] [--lightbar-brightness 0..100] "

@@ -329,6 +329,13 @@ int main() {
                                 vendor(0, 0, at + 600ms), at + 601ms);
         assert(asb::flydigi::apex6::vendorTriggersLive(at + 850ms));
         assert(!asb::flydigi::apex6::vendorTriggersLive(at + 851ms));
+        asb::flydigi::apex6::noteVendorTriggerSample(at + 852ms);
+        assert(asb::flydigi::apex6::vendorTriggersLive(at + 852ms));
+        asb::flydigi::apex6::clearVendorTriggerSample();
+        assert(!asb::flydigi::apex6::vendorTriggersLive(at + 853ms));
+        (void)publisher.observe(pinnedMapped, triggerState(0, 0), noMotionSample,
+                                vendor(0, 0, at + 854ms), at + 854ms);
+        assert(asb::flydigi::apex6::vendorTriggersLive(at + 855ms));
 
         Apex6InputFusion lingering(250ms);
         result = lingering.observe(pinnedMapped, triggerState(255, 0), noMotionSample,

@@ -44,6 +44,7 @@ int main() {
     telemetry.latencySamples = 70;
     telemetry.physicalReportRateHz = 125.5;
     telemetry.virtualReportRateHz = 999.25;
+    telemetry.virtualStateUpdateRateHz = 204.25;
     telemetry.maximumSimultaneousTriggers = 2;
     telemetry.batteryPercent = 83;
     telemetry.chargeState = 1;
@@ -74,6 +75,13 @@ int main() {
            std::string::npos);
     assert(json.find("\"virtual_input_monitor\": \"enabled\"") !=
            std::string::npos);
+    assert(json.find("\"virtual_rate_source\": \"hid_reads\"") != std::string::npos);
+    assert(json.find("\"virtual_state_update_rate_hz\": 204.250") != std::string::npos);
+    auto withoutMonitor = telemetry;
+    withoutMonitor.virtualInputMonitorEnabled = false;
+    std::ostringstream updateOnly;
+    asb::cli::writeBridgeTelemetry(updateOnly, withoutMonitor);
+    assert(updateOnly.str().find("\"virtual_rate_source\": \"backend_state_updates\"") != std::string::npos);
     assert(json.find("\"dualsense_trigger_reports\": 12") !=
            std::string::npos);
     assert(json.find(",\n}\n") == std::string::npos);
@@ -145,7 +153,8 @@ int main() {
         "backend_initialization_feedback_us", "backend_initialization_input_us",
         "runtime_ms", "forward_latency_us_p50", "forward_latency_us_p95",
         "forward_latency_us_p99", "forward_latency_samples",
-        "physical_report_rate_hz", "virtual_report_rate_hz", "physical_reports",
+        "physical_report_rate_hz", "virtual_report_rate_hz", "virtual_rate_source",
+        "virtual_state_update_rate_hz", "physical_reports",
         "physical_vendor_reports", "physical_vendor_states",
         "physical_vendor_parse_failures", "physical_vendor_read_failures",
         "physical_vendor_max_gap_ms", "physical_vendor_stale_trigger_gaps",

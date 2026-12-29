@@ -22,6 +22,7 @@ struct VirtualDualSenseOptions {
     std::filesystem::path viiperExecutable;
     std::filesystem::path viiperLibrary;
     std::string virtualIdentity;
+    bool xboxGyro = true;
     std::uint16_t apiPort = 3242;
     VirtualDualSenseBackend backend = VirtualDualSenseBackend::Auto;
     bool captureAudioHapticsWaveform = false;
@@ -50,6 +51,22 @@ struct VirtualDualSenseStats {
     std::string backendVersion;
 };
 
+// Subtract only monotonic counters. Initialization timings and the backend
+// lifetime high-water mark remain properties of the virtual device.
+inline VirtualDualSenseStats virtualStatsSince(VirtualDualSenseStats end, const VirtualDualSenseStats& start) {
+    end.inputUpdates -= start.inputUpdates;
+    end.outputReports -= start.outputReports;
+    end.triggerReports -= start.triggerReports;
+    end.rumbleReports -= start.rumbleReports;
+    end.audioHapticsFrames -= start.audioHapticsFrames;
+    end.audioHapticsDelivered -= start.audioHapticsDelivered;
+    end.audioHapticsCoalesced -= start.audioHapticsCoalesced;
+    end.malformedFrames -= start.malformedFrames;
+    end.unknownFrames -= start.unknownFrames;
+    end.inputUpdateBlockEvents -= start.inputUpdateBlockEvents;
+    return end;
+}
+
 class VirtualDualSense {
 public:
     using FeedbackHandler = std::function<void(const DualSenseFeedback&)>;
@@ -57,6 +74,7 @@ public:
     virtual ~VirtualDualSense() = default;
     virtual bool open(std::string& error, FeedbackHandler handler = {}) = 0;
     virtual void close() noexcept = 0;
+    virtual void setWaveformCapture(bool, bool) noexcept {}
     virtual bool updateInput(const DualSenseInputState& state, std::string& error) = 0;
     [[nodiscard]] virtual bool connected() const noexcept = 0;
     virtual VirtualDualSenseStats stats() const = 0;

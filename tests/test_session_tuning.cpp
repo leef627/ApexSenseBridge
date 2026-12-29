@@ -202,6 +202,29 @@ void testRoundTrip() {
     assert(block->audio.enabled == 1U && block->audio.processId == 4321U);
     assert(block->applied.sequence == firstSequence + 2U);
 
+    auto* tail = static_cast<std::uint32_t*>(MapViewOfFile(
+        clientMapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0));
+    assert(tail);
+    tail += kSessionTuningBlockSize / 4;
+    assert(tail[0] == 0);
+    tuning->publishControllers(21, {{21, 6, L"pad-A"}, {22, 5, L"pad-B"}}, 20);
+    assert(tail[0] == kResidentMagic && tail[1] == kResidentVersion && tail[2] == kResidentBytes);
+    assert(tail[7] == 20 && tail[9] == 21 && !(tail[8] & 1U));
+    assert(std::wstring_view(reinterpret_cast<wchar_t*>(tail + 11), tail[10]) ==
+           L"21\t6\tpad-A\n22\t5\tpad-B\n");
+    tail[6] = 22;
+    assert(tuning->takeControllerRequest() == 22 && tuning->takeControllerRequest() == 0);
+    tuning->publishApplied(applied, 21);
+    assert(tail[3] == 21 && block->applied.audioHapticState == applied.audioHapticState);
+    tail[4] = 21;
+    tail[5] = block->request.sequence + 2;
+    block->request.sequence += 2;
+    tuning->publishApplied(applied, 22);
+    SessionTuningAudio ignoredAudio;
+    assert(!tuning->poll(polled, ignoredAudio));
+    tuning->publishControllers(0, {});
+    assert(tail[7] == 0 && tail[9] == 0 && tail[10] == 0);
+    UnmapViewOfFile(tail - kSessionTuningBlockSize / 4);
     UnmapViewOfFile(block);
     CloseHandle(clientMapping);
     tuning.reset();

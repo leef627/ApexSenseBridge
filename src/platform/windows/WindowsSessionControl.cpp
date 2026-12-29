@@ -110,12 +110,6 @@ private:
     SessionProgressBlock* progress_ = nullptr;
 };
 
-constexpr wchar_t kGlobalStopEventName[] =
-    L"Local\\ApexSenseBridge.ActiveSession.Stop.v1";
-constexpr wchar_t kGlobalStoppedEventName[] =
-    L"Local\\ApexSenseBridge.ActiveSession.Stopped.v1";
-constexpr wchar_t kGlobalOwnerMutexName[] =
-    L"Local\\ApexSenseBridge.ActiveSession.Owner.v1";
 std::atomic_bool gGlobalSessionOwnerClaimed{false};
 
 class WindowsGlobalSessionStop final : public GlobalSessionStop {
@@ -162,7 +156,7 @@ std::unique_ptr<GlobalSessionStop> createGlobalSessionStop(std::string& error) {
     }
 
     HANDLE ownerMutex = CreateMutexW(
-        nullptr, FALSE, kGlobalOwnerMutexName);
+        nullptr, FALSE, kSessionOwnerMutexName);
     if (!ownerMutex) {
         error = windowsError("CreateMutex(global session owner)", GetLastError());
         gGlobalSessionOwnerClaimed.store(false, std::memory_order_release);
