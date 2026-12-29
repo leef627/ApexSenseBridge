@@ -4,6 +4,87 @@ using System.Globalization;
 
 namespace ApexSenseBridge.Common
 {
+    // Same serialized properties in Tray and Playnite, including the original
+    // XboxPadGames list. "inherit" is represented by absence from both lists.
+    public class VirtualControllerPreferences
+    {
+        public bool DualBridgeEnabled { get; set; }
+        public bool DualRumbleMirrorEnabled { get; set; } = true;
+        public string VirtualControllerType { get; set; } = "dualsense";
+        public bool PersistentVirtualController { get; set; } = true;
+        public bool AutoTakeover { get; set; } = true;
+        public bool XboxGyroAim { get; set; } = true;
+        public List<string> XboxPadGames { get; set; } = new List<string>();
+        public List<string> DualSensePadGames { get; set; } = new List<string>();
+        internal bool IsPersistent { get { return PersistentVirtualController && !DualBridgeEnabled; } }
+        internal static readonly string[] PadTypes = { "auto", "dualsense", "xbox" };
+
+        private static bool HasGame(List<string> names, string game)
+        {
+            return names != null && !string.IsNullOrWhiteSpace(game) &&
+                names.Exists(n => string.Equals(n, game.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        public string GetGamePad(string game)
+        {
+            lock (this)
+            {
+                if (HasGame(XboxPadGames, game)) return "xbox";
+                return HasGame(DualSensePadGames, game) ? "dualsense" : "inherit";
+            }
+        }
+
+        public bool UsesXboxPad(string game) { return GetGamePad(game) == "xbox"; }
+
+        public bool ResolveXbox(string game)
+        {
+            if (DualBridgeEnabled) return false;
+            return VirtualControllerType == "xbox" || (VirtualControllerType == "auto" && UsesXboxPad(game));
+        }
+
+        public void SetGamePad(string normalized, string title, string pad)
+        {
+            lock (this)
+            {
+                var xbox = new List<string>(XboxPadGames ?? new List<string>());
+                var ds = new List<string>(DualSensePadGames ?? new List<string>());
+                foreach (var key in new[] { normalized, title })
+                {
+                    if (string.IsNullOrWhiteSpace(key)) continue;
+                    var value = key.Trim();
+                    xbox.RemoveAll(n => string.Equals(n, value, StringComparison.OrdinalIgnoreCase));
+                    ds.RemoveAll(n => string.Equals(n, value, StringComparison.OrdinalIgnoreCase));
+                    if (pad == "xbox") xbox.Add(value);
+                    if (pad == "dualsense") ds.Add(value);
+                }
+                XboxPadGames = xbox;
+                DualSensePadGames = ds;
+            }
+        }
+
+        public void SetGameXboxPad(string normalized, string title, bool xbox)
+        {
+            SetGamePad(normalized, title, xbox ? "xbox" : "inherit");
+        }
+
+        internal string SelectCommand(string args)
+        {
+            const string single = "bridge-triggers";
+            if (!args.StartsWith(single, StringComparison.Ordinal)) return args;
+            if (DualBridgeEnabled)
+                return "bridge-dual" + args.Substring(single.Length) +
+                    (DualRumbleMirrorEnabled ? string.Empty : " --no-rumble-mirror");
+            if (!PersistentVirtualController) return args;
+            return args + " --persistent" + (AutoTakeover ? string.Empty : " --no-auto-takeover");
+        }
+
+        internal string PadArguments(bool xbox)
+        {
+            return DualBridgeEnabled || !xbox ? string.Empty :
+                " --virtual-pad xbox" + (XboxGyroAim ? string.Empty : " --no-xbox-gyro");
+        }
+    }
+
     internal static class BridgeArguments
     {
         public static string Build(

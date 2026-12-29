@@ -271,6 +271,18 @@ namespace ApexSenseBridgeTray.Services
             if (activeSession.ProcessId != 0)
             {
                 lostToggled = SetControllerLost(ReportsLostController(status));
+                if (status.Phase == SessionPhase.Ready && status.Message != null &&
+                    (status.Message.StartsWith("ASB_READY|", StringComparison.Ordinal) || controllerLost))
+                {
+                    var nextKey = BridgeSession.ReadyControllerKey(status.Message);
+                    var nextController = BridgeSession.ReadyController(status.Message);
+                    if (activeControllerKey != nextKey || controller != nextController)
+                    {
+                        activeControllerKey = nextKey;
+                        controller = nextController;
+                        lostToggled = true;
+                    }
+                }
                 return false;
             }
             SetControllerLost(false);
@@ -341,6 +353,11 @@ namespace ApexSenseBridgeTray.Services
             }
         }
 
+        private uint gameProcessAttachment;
+        private bool activeDual;
+        private bool activePersistent;
+        internal bool IsPersistent { get { lock (syncLock) return activeSession != null && activePersistent; } }
+        internal bool IsDual { get { lock (syncLock) return activeSession != null && activeDual; } }
         private int gameProcessEngine;
         private uint gameProcessId;
         private string gameProcessTitle;
@@ -374,11 +391,16 @@ namespace ApexSenseBridgeTray.Services
             {
                 var model = applied.ControllerModel == 6 ? "apex6" : applied.ControllerModel == 4 ? "apex4" : "apex5";
                 string tuningTitle;
-                lock (syncLock) tuningTitle = TuningTitle(sessionGame, manualModeGame, settings);
+                lock (syncLock) tuningTitle = TuningTitle(sessionGame, gameProcessEngine == engine ? gameProcessTitle ?? manualModeGame : manualModeGame, settings);
                 var change = settings.BuildLiveTuning(tuningTitle, model);
                 if (change == null) return false;
                 if (model == "apex6") settings.AddAudioHaptics(change, AudioHapticsGame(engine, tuningTitle));
                 if (audioHapticsTest) change.AudioHaptics = true;
+                else if (applied.AudioHapticsSupported)
+                {
+                    lock (syncLock) change.AudioHapticsProcessId = gameProcessEngine == engine ? gameProcessId : 0;
+                }
+                change.AttachmentId = applied.AttachmentId;
                 if (!client.Submit(change)) return false;
                 lock (syncLock) appliedTuningTitle = tuningTitle;
                 return true;
@@ -396,6 +418,7 @@ namespace ApexSenseBridgeTray.Services
                 var change = new SessionTuningChange { AudioHapticsProcessId = processId };
                 settings.AddAudioHaptics(change, null);
                 change.AudioHaptics = true;
+                change.AttachmentId = applied.AttachmentId;
                 return client.Submit(change);
             });
             if (!started) audioHapticsTest = false;
@@ -412,30 +435,42 @@ namespace ApexSenseBridgeTray.Services
                 lock (syncLock) processId = gameProcessEngine == engine ? gameProcessId : 0;
                 var change = new SessionTuningChange { AudioHapticsProcessId = processId };
                 if (settings != null) settings.AddAudioHaptics(change, AudioHapticsGame(engine, sessionGame));
+                change.AttachmentId = applied.AttachmentId;
                 return client.Submit(change);
             });
         }
 
         public bool SetGameProcess(uint processId, string game, TraySettings settings)
         {
-            if (settings == null || audioHapticsTest) return false;
+            if (settings == null || audioHapticsTest || IsDual) return false;
             return UseTuningClient((client, applied, engine, sessionGame) =>
             {
+                bool attached;
+                string title;
                 lock (syncLock)
                 {
-                    if (gameProcessEngine == engine && gameProcessId == processId && gameProcessTitle == game) return true;
+                    attached = gameProcessEngine != engine || gameProcessAttachment != applied.AttachmentId;
+                    title = TuningTitle(sessionGame, game ?? manualModeGame, settings);
+                    if (!attached && gameProcessId == processId && gameProcessTitle == game &&
+                        appliedTuningTitle == title) return true;
                 }
+                var model = applied.ControllerModel == 6 ? "apex6" : applied.ControllerModel == 4 ? "apex4" : "apex5";
+                var change = settings.BuildLiveTuning(title, model);
+                if (change == null) return false;
+                change.AttachmentId = applied.AttachmentId;
                 if (applied.AudioHapticsSupported)
                 {
-                    var change = new SessionTuningChange { AudioHapticsProcessId = processId };
+                    change.AudioHapticsProcessId = processId;
                     settings.AddAudioHaptics(change, game ?? sessionGame);
-                    if (!client.Submit(change)) return false;
                 }
+                if (!client.Submit(change)) return false;
                 lock (syncLock)
                 {
                     gameProcessEngine = engine;
+                    gameProcessAttachment = applied.AttachmentId;
                     gameProcessId = processId;
                     gameProcessTitle = game;
+                    appliedTuningTitle = title;
                 }
                 return true;
             });
@@ -483,7 +518,7 @@ namespace ApexSenseBridgeTray.Services
                 {
                     if (client == null) return false;
                     var applied = client.ReadApplied();
-                    return applied != null && action(client, applied, processId, gameTitle);
+                    return applied != null && applied.ControllerModel != 0 && !discovered.ControllerLost && action(client, applied, processId, gameTitle);
                 }
             }
             catch
@@ -544,9 +579,10 @@ namespace ApexSenseBridgeTray.Services
             lock (syncLock)
             {
                 if (settings == null || activeSession == null || isStarting || isStopping || switchingController ||
-                    controllerLost || audioHapticsTest || string.IsNullOrEmpty(activeControllerKey)) return false;
+                    audioHapticsTest || activeDual || (!activePersistent &&
+                    (controllerLost || string.IsNullOrEmpty(activeControllerKey)))) return false;
                 var title = string.IsNullOrWhiteSpace(game) ? activeGameTitle : game;
-                xbox = settings.UsesXboxPad(title);
+                xbox = settings.ResolveXbox(title);
                 if (xbox == xboxPad)
                 {
                     refusedPadGame = null;
@@ -554,7 +590,7 @@ namespace ApexSenseBridgeTray.Services
                 }
                 if (string.Equals(refusedPadGame, title, StringComparison.OrdinalIgnoreCase)) return false;
                 padGame = title;
-                key = activeControllerKey;
+                key = activeControllerKey ?? settings.SelectedControllerKey ?? string.Empty;
                 session = activeGameTitle;
                 profile = activeProfileName;
                 slot = activeApexSlot;
@@ -574,13 +610,25 @@ namespace ApexSenseBridgeTray.Services
             return false;
         }
 
+        internal bool RestartForMode(TraySettings settings, out string error)
+        {
+            string key;
+            lock (syncLock)
+            {
+                padGame = gameProcessEngine == (activeSession != null ? activeSession.ProcessId : 0)
+                    ? gameProcessTitle : manualModeGame;
+                key = activeControllerKey ?? settings.SelectedControllerKey ?? string.Empty;
+            }
+            return SwitchController(key, settings, out error);
+        }
+
         public bool SwitchController(string key, TraySettings settings, out string error)
         {
             string game, profile;
             int slot, exitCodeForSwitch;
             lock (syncLock)
             {
-                if (string.IsNullOrEmpty(key) || activeSession == null ||
+                if (key == null || activeSession == null ||
                     isStarting || isStopping || switchingController)
                 { error = "Loc_RecoveryBusy"; return false; }
                 switchingController = true;
@@ -692,13 +740,15 @@ namespace ApexSenseBridgeTray.Services
                 lock (syncLock)
                 {
                     tuningTitle = TuningTitle(gameTitle, manualModeGame, settings);
-                    xbox = settings != null && settings.UsesXboxPad(padGame ?? gameTitle);
+                    xbox = settings != null && settings.ResolveXbox(padGame ?? gameTitle);
                 }
-                var deviceArgument = switchKey != null
-                    ? ControllerSelection.ExplicitDeviceArgument(switchKey)
-                    : ControllerSelection.DevicePathArgument(settings != null ? settings.SelectedControllerKey : null);
+                var selected = switchKey ?? (settings != null ? settings.SelectedControllerKey : null);
+                var deviceArgument = !string.IsNullOrEmpty(selected) &&
+                    (switchKey != null || (settings != null && settings.IsPersistent && !settings.AutoTakeover))
+                    ? ControllerSelection.ExplicitDeviceArgument(selected)
+                    : ControllerSelection.DevicePathArgument(selected);
                 var args = BuildArguments(profileName, settings, apexProfileSlot, tuningTitle) + deviceArgument +
-                    (xbox ? " --virtual-pad xbox" : string.Empty);
+                    (settings != null ? settings.PadArguments(xbox) : string.Empty);
                 RaiseLogMessage(string.Format("Starting bridge: {0} {1}", enginePath, args));
 
                 int timeoutSec = Math.Max(MinimumInitializationSeconds,
@@ -732,6 +782,10 @@ namespace ApexSenseBridgeTray.Services
                     {
                         activeSession = session;
                         xboxPad = xbox;
+                        activeDual = settings != null && settings.DualBridgeEnabled;
+                        activePersistent = settings != null && settings.IsPersistent;
+                        gameProcessEngine = 0;
+                        gameProcessAttachment = 0;
                         activeGameTitle = gameTitle;
                         activeProfile = profileName + (apexProfileSlot > 0 ? " / APEX " + apexProfileSlot : "");
                         var status = session.ReadStatus();
@@ -891,10 +945,7 @@ namespace ApexSenseBridgeTray.Services
 
         internal static string SelectBridgeCommand(string arguments, TraySettings settings)
         {
-            const string singleCommand = "bridge-triggers";
-            if (settings == null || !settings.DualBridgeEnabled || !arguments.StartsWith(singleCommand, StringComparison.Ordinal)) return arguments;
-            return "bridge-dual" + arguments.Substring(singleCommand.Length) +
-                (settings.DualRumbleMirrorEnabled ? string.Empty : " --no-rumble-mirror");
+            return settings == null ? arguments : settings.SelectCommand(arguments);
         }
 
         private static string BuildArguments(string profileName, TraySettings settings,
@@ -913,7 +964,7 @@ namespace ApexSenseBridgeTray.Services
                     ? TraySettings.NormalizeChoice(settings.StickTouchpadMode, TraySettings.StickTouchpadModes) : null,
                 stickTouchpadButton: settings != null
                     ? TraySettings.NormalizeChoice(settings.StickTouchpadButton, TraySettings.StickTouchpadButtons) : null,
-                audioHaptics: settings != null && settings.IsAudioHapticsEnabled(gameTitle),
+                audioHaptics: settings != null && !settings.DualBridgeEnabled && settings.IsAudioHapticsEnabled(gameTitle),
                 audioHapticsStrengthPercent: settings != null ? settings.AudioHapticsStrengthPercent : 100,
                 audioHapticsDelayMs: settings != null ? settings.AudioHapticsDelayMs : TraySettings.AudioHapticsDefaultDelayMs,
                 audioHapticsHoovesPercent: settings != null

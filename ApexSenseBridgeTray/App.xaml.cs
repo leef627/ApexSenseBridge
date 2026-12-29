@@ -493,6 +493,7 @@ namespace ApexSenseBridgeTray
             detection.StatusChanged += value => status = value;
             return () =>
             {
+                if (settings.IsPersistent) return !sessionManager.FirmwareUpdateRunning;
                 detection.Select(settings.SelectedControllerKey);
                 detection.Scan(null);
                 return ControllerDetectionService.IsApexModel(status);

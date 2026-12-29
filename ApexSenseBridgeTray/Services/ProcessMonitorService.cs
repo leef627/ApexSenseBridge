@@ -209,7 +209,7 @@ namespace ApexSenseBridgeTray.Services
                 if (pid == 0 || IsTrackedProcess(pid)) return;
                 if (IsSystemOrIgnoredProcess(processName)) return;
 
-                if (settings == null || !settings.AutoDetectGames) return;
+                if (!ShouldInspectGames()) return;
                 bool passiveLearning = IsManualBridgeMode();
                 bool recoveryBlocked = sessionManager.AutomaticActivationBlocked;
                 if (recoveryBlocked && !recoveryWasBlocked)
@@ -295,10 +295,10 @@ namespace ApexSenseBridgeTray.Services
                 if (DateTime.UtcNow >= nextGameAudioCheckUtc)
                 {
                     nextGameAudioCheckUtc = DateTime.UtcNow.AddSeconds(1);
-                    if (sessionManager.IsSessionActive && !sessionManager.IsBusy) FollowGameAudio();
+                    if (sessionManager.IsSessionActive && !sessionManager.IsBusy && !sessionManager.IsDual) FollowGameAudio();
                 }
 
-                if (settings == null || !settings.AutoDetectGames)
+                if (!ShouldInspectGames())
                 {
                     if (!IsManualBridgeMode() && sessionManager.AutomaticActivationBlocked)
                         sessionManager.StopSession("Automatic detection disabled during recovery");
@@ -354,6 +354,12 @@ namespace ApexSenseBridgeTray.Services
             {
                 Interlocked.Exchange(ref isPolling, 0);
             }
+        }
+
+        private bool ShouldInspectGames()
+        {
+            return settings != null && (settings.AutoDetectGames ||
+                (IsManualBridgeMode() && sessionManager.IsSessionActive && !sessionManager.IsDual));
         }
 
         private void FollowGameAudio()
@@ -546,7 +552,16 @@ namespace ApexSenseBridgeTray.Services
             }
             if (matchedGame != null)
             {
-                if (passiveLearning) ObserveManualModeGame(pid, matchedGame.Title, detectionSource == "foreground");
+                if (passiveLearning)
+                {
+                    ObserveManualModeGame(pid, matchedGame.Title, detectionSource == "foreground");
+                    if (!settings.AutoDetectGames)
+                    {
+                        // A manual bridge owns its lifetime. Only follow the audio target here.
+                        gameAudio.ObserveForcedBridgeGame(pid, matchedGame.Title);
+                        return;
+                    }
+                }
                 if (sessionManager.AutomaticActivationBlocked)
                 {
                     var recovery = sessionManager.Recovery;

@@ -164,6 +164,11 @@ namespace ApexSenseBridge.Common
                         var live = ReadStatus(statusReader);
                         info.Phase = live.Phase;
                         info.Message = live.Message;
+                        if (live.Phase == SessionPhase.Ready)
+                        {
+                            info.Controller = ReadyController(live.Message) ?? string.Empty;
+                            info.ControllerKey = ReadyControllerKey(live.Message);
+                        }
                         info.ExitCode = live.ExitCode;
                     }
                     try

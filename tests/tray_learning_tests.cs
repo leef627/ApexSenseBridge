@@ -85,6 +85,7 @@ internal static class TrayLearningTests
             TestInstallerStatisticsChoice();
             TestExtendedVibrationLocalization();
             TestSessionTuningClientProtocol();
+            TestSessionControllerPicker();
             TestControllerBatteryReadings();
             TestControllerBatteryDetection();
             TestAudioRoutingSettings();
@@ -137,6 +138,7 @@ internal static class TrayLearningTests
             TestLauncherHandoffGraceAndInstallFolder();
             TestForegroundSwitchesNeverRestartSession();
             TestManualModeGameTuning();
+            TestPersistentHandoff();
             TestPreparedLaunchLifecycle();
             TestProcessLivenessClassification();
             TestProtectedGameProcessStaysAttached(testRoot);
@@ -1964,7 +1966,25 @@ internal static class TrayLearningTests
         Assert(!settings.UsesXboxPad("Alpha") && !settings.UsesXboxPad(null), "A game used the Xbox controller by default.");
         var alphaKey = CloudGameListService.Normalize("Alpha Game");
         settings.SetGameXboxPad(alphaKey, "Alpha Game", true);
-        Assert(!settings.UsesXboxPad("Alpha Game"), "A game that the user did not add used the Xbox controller.");
+        Assert(settings.UsesXboxPad("Alpha Game") && !settings.ResolveXbox("Alpha Game"),
+            "Fixed DualSense must override an Xbox preference on a catalog game.");
+        settings.VirtualControllerType = "auto";
+        Assert(settings.ResolveXbox(alphaKey) && !settings.ResolveXbox(null) && !settings.ResolveXbox("Other"),
+            "Automatic mode must fall back to DualSense.");
+        settings.SetGamePad(alphaKey, "Alpha Game", "dualsense");
+        Assert(!settings.ResolveXbox(alphaKey) && settings.GetGamePad(alphaKey) == "dualsense", "Explicit DS choice.");
+        settings.VirtualControllerType = "xbox";
+        Assert(settings.ResolveXbox(null) && settings.ResolveXbox(alphaKey), "Forced Xbox must work without a game.");
+        settings.DualBridgeEnabled = true;
+        Assert(!settings.ResolveXbox(null) && !settings.IsPersistent && settings.PersistentVirtualController &&
+            settings.SelectCommand("bridge-triggers") == "bridge-dual", "Dual bridge takes priority.");
+        settings.DualBridgeEnabled = false;
+        settings.XboxGyroAim = false;
+        settings.AutoTakeover = false;
+        Assert(settings.PadArguments(true).Contains("--no-xbox-gyro") &&
+            settings.SelectCommand("bridge-triggers").Contains("--no-auto-takeover"), "Single pad preferences.");
+        settings.SetGamePad(alphaKey, "Alpha Game", "inherit");
+        Assert(settings.GetGamePad(alphaKey) == "inherit", "Reset virtual controller preference.");
         Assert(settings.SaveCustomGame(null, "Alpha Game", @"C:\Games\Alpha\alpha.exe"), "The game was not added.");
         settings.SetGameXboxPad(alphaKey, "Alpha Game", true);
         Assert(settings.UsesXboxPad(alphaKey) && settings.UsesXboxPad(" ALPHA game ") && !settings.UsesXboxPad("Beta") &&
@@ -1972,7 +1992,7 @@ internal static class TrayLearningTests
         var restored = serializer.Deserialize<TraySettings>(serializer.Serialize(settings));
         Assert(restored.UsesXboxPad("Alpha Game"), "The Xbox choice was not saved.");
         restored.IsCertifiedGame = name => true;
-        Assert(!restored.UsesXboxPad("Alpha Game"), "An added game that became certified kept the Xbox controller.");
+        Assert(restored.UsesXboxPad("Alpha Game"), "Certification must preserve the virtual controller choice.");
         restored.IsCertifiedGame = name => false;
         Assert(restored.UsesXboxPad("Alpha Game"), "The Xbox choice was lost for an added game.");
         restored.SetGameXboxPad(alphaKey, "Alpha Game", false);
@@ -1997,7 +2017,7 @@ internal static class TrayLearningTests
         const string target = @"\\?\hid#vid_37d7&pid_2401&mi_02#8&cccc&0&0002#{4d1e55b2}";
         var executable = Assembly.GetExecutingAssembly().Location;
         var manager = new EngineSessionManager(() => executable, "Local\\ASB.PadTest." + Guid.NewGuid().ToString("N"), () => false);
-        var settings = new TraySettings();
+        var settings = new TraySettings { VirtualControllerType = "auto", PersistentVirtualController = false };
         var starts = new List<string>();
         manager.LogMessage += message =>
         {
@@ -2045,20 +2065,26 @@ internal static class TrayLearningTests
     {
         var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
         var settings = serializer.Deserialize<TraySettings>("{\"AutoDetectGames\":true}");
-        Assert(settings.DualBridgeEnabled && settings.DualRumbleMirrorEnabled,
-            "Older settings did not get the dual bridge defaults.");
+        Assert(!settings.DualBridgeEnabled && settings.DualRumbleMirrorEnabled &&
+            settings.IsPersistent && settings.AutoTakeover && settings.VirtualControllerType == "dualsense",
+            "Older settings did not get the single persistent controller defaults.");
+        Assert(settings.SelectCommand("bridge-triggers") == "bridge-triggers --persistent", "Single command.");
+        settings.DualBridgeEnabled = true;
         var builder = typeof(EngineSessionManager).GetMethod("BuildArguments", BindingFlags.Static | BindingFlags.NonPublic);
         Func<TraySettings, string> build = value => (string)builder.Invoke(null, new object[] { "standard", value, 2, "Alpha" });
         var dual = build(settings);
+        Assert(!dual.Contains("--persistent") && !dual.Contains("--audio-haptics") &&
+            !dual.Contains("--virtual-pad xbox"), "Dual children must not receive single-controller options.");
         Assert(dual.StartsWith("bridge-dual --touchpad-profile ", StringComparison.Ordinal) && !dual.Contains("--no-rumble-mirror"),
-            "The dual bridge is not used by default.");
+            "The dual bridge did not use the stock command.");
         settings.DualRumbleMirrorEnabled = false;
         Assert(build(settings).Contains(" --no-rumble-mirror"), "The disabled shared vibration was not passed.");
         settings.DualBridgeEnabled = false;
+        settings.PersistentVirtualController = false;
         var single = build(settings);
         Assert(single.StartsWith("bridge-triggers ", StringComparison.Ordinal) && !single.Contains("--no-rumble-mirror") &&
-               "bridge-dual" + single.Substring("bridge-triggers".Length) == dual,
-            "The dual bridge changed more than the engine command.");
+               !single.Contains("--persistent") && single.Contains("--audio-haptics"),
+            "A nonpersistent single bridge must keep the official audio options.");
         Assert(!serializer.Deserialize<TraySettings>(serializer.Serialize(settings)).DualBridgeEnabled,
             "The disabled dual bridge did not survive serialization.");
         Assert(build(null).StartsWith("bridge-triggers ", StringComparison.Ordinal), "A session without settings used the dual bridge.");
@@ -3539,6 +3565,67 @@ internal static class TrayLearningTests
         finally { detector.Dispose(); }
     }
 
+    private static void TestSessionControllerPicker()
+    {
+        var token = Guid.NewGuid().ToString("N");
+        Assert(SessionControllerRoster.Read(token) == null, "Missing controller picker mapping.");
+        using (var mapping = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(SessionTuningClient.MappingName(token), 128 + SessionControllerRoster.ExtraBytes))
+        using (var view = mapping.CreateViewAccessor())
+        {
+            Assert(SessionControllerRoster.Read(token) == null, "A legacy session must keep the picker locked.");
+            view.Write(128, 0x31425352u);
+            view.Write(0, 0x54425341u);
+            view.Write(4, 1u);
+            view.Write(132, 2u);
+            view.Write(136, (uint)SessionControllerRoster.ExtraBytes);
+            Assert(SessionControllerRoster.Read(token) == null, "Reject unknown extension versions.");
+            view.Write(132, 1u);
+            view.Write(136, 10u);
+            Assert(SessionControllerRoster.Read(token) == null, "Reject truncated extensions.");
+            view.Write(136, (uint)SessionControllerRoster.ExtraBytes);
+            view.Write(40, 2u);
+            view.Write(76, 6u);
+            view.Write(80, 0x102u);
+            view.Write(84, 4321u);
+            view.Write(88, 0x33Cu);
+            view.Write(140, 21u);
+            using (var c = SessionTuningClient.Open(token))
+            {
+                var applied = c.ReadApplied();
+                Assert(applied.AttachmentId == 21 && applied.AudioHapticsSupported &&
+                    applied.AudioHapticsProcessId == 4321 && c.ReadBatteryState() == 0x33C, "Base layout changed.");
+                var tuning = new SessionTuningChange { AttachmentId = 21, AudioHapticsProcessId = 4321 };
+                Assert(c.Submit(tuning) && view.ReadUInt32(144) == 21 && view.ReadUInt32(148) == tuning.SubmittedSequence &&
+                    view.ReadUInt32(96) == 4321, "Tag the target attachment alongside the official request.");
+                view.Write(140, 42u);
+                Assert(!c.Submit(tuning), "Reject stale writes to a new attachment.");
+                Assert(c.Submit(new SessionTuningChange { AttachmentId = 42, GripMute = true }) &&
+                    view.ReadUInt32(96) == 0xFFFFFFFFu, "Do not inherit a stale audio PID.");
+            }
+            var data = System.Text.Encoding.Unicode.GetBytes("11\t5\tpad-A\n42\t5\tpad-B\n");
+            view.Write(160, 2u);
+            view.Write(164, 42u);
+            view.Write(168, (uint)(data.Length / 2));
+            view.WriteArray(172, data, 0, data.Length);
+            var roster = SessionControllerRoster.Read(token);
+            Assert(roster.ActiveId == 42 && roster.Choices.Count == 2, "Active identity from engine.");
+            var target = roster.Choices[0];
+            Assert(target.Model == "apex5" && target.Path == "pad-A" && SessionControllerRoster.Request(token, target)
+                && view.ReadUInt32(152) == 11u, "Two equal models must remain individually selectable.");
+            Assert(!roster.IsActive(target), "A queued request is not a successful switch.");
+            var reassigned = new SessionControllerRoster { ActiveId = 63 };
+            reassigned.Choices.Add(new SessionControllerChoice { Id = 63, Path = "pad-A", Model = "apex5" });
+            Assert(!reassigned.IsActive(target), "A path alone is not an acknowledgement.");
+            reassigned.ConfirmedId = target.Id;
+            Assert(reassigned.IsActive(target), "Confirm the requested path after the engine assigns a new ID.");
+            view.Write(160, 3u);
+            Assert(SessionControllerRoster.Read(token) == null, "Do not read a torn roster.");
+            view.Write(168, 0u);
+            view.Write(160, 4u);
+            Assert(!SessionControllerRoster.Request(token, target), "Do not apply a stale picker row.");
+        }
+    }
+
     private static void TestSessionTuningClientProtocol()
     {
         var token = Guid.NewGuid().ToString("N");
@@ -3610,13 +3697,14 @@ internal static class TrayLearningTests
                 VibrationStrengthPercent = Applied.VibrationStrengthPercent, GripMute = Applied.GripMute,
                 TriggerEffectsOff = Applied.TriggerEffectsOff, TouchpadProfile = Applied.TouchpadProfile,
                 ApexProfileSlot = Applied.ApexProfileSlot, SampleRateHz = Applied.SampleRateHz,
-                ControllerModel = Applied.ControllerModel
+                ControllerModel = Applied.ControllerModel, AttachmentId = Applied.AttachmentId
             };
         }
 
         public bool Submit(string token, SessionTuningChange change)
         {
             Submitted.Add(change);
+            change.SubmittedSequence = Applied.RequestSequence + 2;
             if (Acknowledge)
             {
                 if (change.TriggerStrengthPercent.HasValue) Applied.TriggerStrengthPercent = change.TriggerStrengthPercent.Value;
@@ -3713,8 +3801,19 @@ internal static class TrayLearningTests
         Assert(widgetPersistCalls == 1, "A saved change did not persist exactly once through the injected hook.");
 
         backend.Acknowledge = false;
-        reply = WidgetReply(service, "{\"cmd\":\"set\",\"trigger\":30}");
+        reply = WidgetReply(service, "{\"cmd\":\"set\",\"trigger\":30,\"save\":true}");
+        Assert(!(bool)reply["saved"] && widgetPersistCalls == 1, "An unacknowledged write must not be saved.");
         Assert((bool)reply["ok"] && !(bool)reply["acknowledged"], "A missing acknowledgement was reported as applied.");
+
+        var submittedOnline = backend.Submitted.Count;
+        backend.Session.Stages = BridgeSession.PhysicalLostStage;
+        reply = WidgetReply(service, "{\"cmd\":\"status\"}");
+        Assert(!(bool)reply["canSave"] && !reply.ContainsKey("tuning"), "Hide controls during a disconnect.");
+        backend.Session.Stages = 0;
+        backend.Applied = new SessionTuningState();
+        reply = WidgetReply(service, "{\"cmd\":\"set\",\"trigger\":30,\"save\":true}");
+        Assert((string)reply["error"] == "tuning_unavailable" && backend.Submitted.Count == submittedOnline &&
+            widgetPersistCalls == 1 && saved.VibrationStrengthPercent == 70, "Offline edits must preserve game tuning.");
 
         var other = NewWidgetBackend("Playnite", 5);
         var otherSettings = new TraySettings();
@@ -4764,6 +4863,53 @@ internal static class TrayLearningTests
             }
         }
         finally { manager.Dispose(); }
+    }
+
+    private static void TestPersistentHandoff()
+    {
+        var executable = Assembly.GetExecutingAssembly().Location;
+        var discovery = "Local\\ASB.ResidentTest." + Guid.NewGuid().ToString("N");
+        var manager = new EngineSessionManager(() => executable, discovery, () => false);
+        var settings = new TraySettings { ForcedProfile = "standard", AutoDetectGames = false, VirtualControllerType = "xbox" };
+        settings.SetGameTuning("alpha", "Alpha", new GameTuning { TriggerStrengthPercent = 55, VibrationStrengthPercent = 65 });
+        string args = null;
+        manager.LogMessage += line => { if (line.StartsWith("Starting bridge:")) args = line; };
+        try
+        {
+            string error;
+            Assert(manager.StartSession("Manual", "standard", settings, out error) &&
+                args.Contains("--virtual-pad xbox") && args.Contains("--persistent") && !args.Contains("bridge-dual"),
+                "Manual Xbox without a game failed: " + error);
+            var session = BridgeSession.ReadActiveSession(discovery);
+            Assert(session != null, "Missing test discovery.");
+            using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(
+                SessionTuningClient.MappingName(session.Token), 128 + SessionControllerRoster.ExtraBytes))
+            using (var view = map.CreateViewAccessor())
+            {
+                view.Write(0, 0x54425341u); view.Write(4, 1u);
+                view.Write(128, 0x31425352u); view.Write(132, 1u);
+                view.Write(136, (uint)SessionControllerRoster.ExtraBytes);
+                view.Write(40, 2u);
+                Assert(!manager.SetGameProcess(701, "Alpha", settings), "Offline tuning must be rejected.");
+                view.Write(140, 11u); view.Write(76, 5u);
+                Assert(manager.SetGameProcess(701, "Alpha", settings) && view.ReadUInt32(12) == 55u &&
+                    view.ReadUInt32(16) == 65u && view.ReadUInt32(144) == 11u, "Game settings lost on APEX 5.");
+                view.Write(140, 12u); view.Write(76, 6u); view.Write(80, 0x101u);
+                Assert(manager.SetGameProcess(701, "Alpha", settings) && view.ReadUInt32(96) == 701u &&
+                    view.ReadUInt32(144) == 12u, "APEX 6 must receive the unchanged game PID after handoff.");
+                uint last = view.ReadUInt32(8);
+                Assert(manager.SetGameProcess(701, "Alpha", settings) && view.ReadUInt32(8) == last,
+                    "A stable game target was resubmitted.");
+                view.Write(140, 13u);
+                Assert(manager.SetGameProcess(701, "Alpha", settings) && view.ReadUInt32(8) != last &&
+                    view.ReadUInt32(144) == 13u, "Same-model reconnect did not refresh the audio target.");
+                Assert(manager.SetGameProcess(0, null, settings) && view.ReadUInt32(96) == 0 &&
+                    manager.IsSessionActive, "Ending the audio target must not end a manual session.");
+                Assert(!manager.FollowGamePad("Alpha", settings) && manager.UsesXboxPad,
+                    "Fixed virtual pad type changed with foreground.");
+            }
+        }
+        finally { manager.StopSession("End handoff test"); manager.Dispose(); }
     }
 
     private static void TestManualModeGameTuning()

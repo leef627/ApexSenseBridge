@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 using System.IO.MemoryMappedFiles;
 using System.Threading;
 
@@ -7,6 +10,8 @@ namespace ApexSenseBridge.Common
 {
     internal sealed class SessionTuningChange
     {
+        public uint AttachmentId { get; set; }
+        public uint SubmittedSequence { get; set; }
         public uint? TriggerStrengthPercent { get; set; }
         public uint? VibrationStrengthPercent { get; set; }
         public bool? GripMute { get; set; }
@@ -34,6 +39,7 @@ namespace ApexSenseBridge.Common
     internal sealed class SessionTuningState
     {
         public uint RequestSequence { get; set; }
+        public uint AttachmentId { get; set; }
         public uint TriggerStrengthPercent { get; set; }
         public uint VibrationStrengthPercent { get; set; }
         public bool GripMute { get; set; }
@@ -45,6 +51,98 @@ namespace ApexSenseBridge.Common
         public bool AudioHapticsSupported { get; set; }
         public AudioHapticsState AudioHaptics { get; set; }
         public uint AudioHapticsProcessId { get; set; }
+    }
+
+    internal sealed class SessionControllerChoice
+    {
+        public uint Id;
+        public string Model;
+        public string Path;
+    }
+
+    internal sealed class SessionControllerRoster
+    {
+        public uint ActiveId;
+        public uint ConfirmedId;
+        public readonly List<SessionControllerChoice> Choices = new List<SessionControllerChoice>();
+
+        // Picker extension of the tuning mapping. Older engines expose only
+        // the base block. A zero magic also keeps direct CLI sessions read-only.
+        private const int Offset = 128;
+        private const uint Magic = 0x31425352;
+        private const int MaxChars = 32768;
+
+        internal const int ExtraBytes = 44 + 2 * MaxChars;
+        internal static bool Supported(MemoryMappedViewAccessor view)
+        {
+            return view.Capacity >= Offset + ExtraBytes && view.ReadUInt32(Offset) == Magic &&
+                   view.ReadUInt32(Offset + 4) == 1u && view.ReadUInt32(Offset + 8) == ExtraBytes;
+        }
+
+        internal static SessionControllerRoster Read(string token)
+        {
+            return Access(token, null);
+        }
+
+        internal bool IsActive(SessionControllerChoice choice)
+        {
+            // The active ID is allocated after initialization and may differ from the picker ID.
+            return choice != null && ConfirmedId == choice.Id && ActiveId != 0 && Choices.Exists(c =>
+                c.Id == ActiveId && c.Path == choice.Path && c.Model == choice.Model);
+        }
+
+        internal static bool Request(string token, SessionControllerChoice choice)
+        {
+            return choice != null && Access(token, choice) != null;
+        }
+
+        private static SessionControllerRoster Access(string token, SessionControllerChoice requested)
+        {
+            if (token == null || token.Length != 32) return null;
+            try
+            {
+                var rights = requested == null ? MemoryMappedFileRights.Read : MemoryMappedFileRights.ReadWrite;
+                var access = requested == null ? MemoryMappedFileAccess.Read : MemoryMappedFileAccess.ReadWrite;
+                using (var map = MemoryMappedFile.OpenExisting(SessionTuningClient.MappingName(token), rights))
+                using (var view = map.CreateViewAccessor(0, 0, access))
+                {
+                    if (!Supported(view)) return null;
+                    for (var attempt = 0; attempt < 8; ++attempt)
+                    {
+                        uint sequence = view.ReadUInt32(Offset + 32);
+                        if ((sequence & 1) != 0) { Thread.Yield(); continue; }
+                        Thread.MemoryBarrier();
+                        uint active = view.ReadUInt32(Offset + 36), length = view.ReadUInt32(Offset + 40);
+                        uint confirmed = view.ReadUInt32(Offset + 28);
+                        if (length > MaxChars) return null;
+                        var bytes = new byte[length * 2];
+                        if (bytes.Length != 0) view.ReadArray(Offset + 44, bytes, 0, bytes.Length);
+                        Thread.MemoryBarrier();
+                        if (sequence != view.ReadUInt32(Offset + 32)) continue;
+                        var roster = new SessionControllerRoster { ActiveId = active, ConfirmedId = confirmed };
+                        foreach (var row in Encoding.Unicode.GetString(bytes).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            var fields = row.Split('\t');
+                            uint id;
+                            if (fields.Length != 3 || fields[2].Length == 0 ||
+                                !uint.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out id) || id == 0 ||
+                                (fields[1] != "4" && fields[1] != "5" && fields[1] != "6")) return null;
+                            roster.Choices.Add(new SessionControllerChoice { Id = id, Model = "apex" + fields[1], Path = fields[2] });
+                        }
+                        if (requested != null)
+                        {
+                            if (!roster.Choices.Exists(c => c.Id == requested.Id && c.Path == requested.Path)) return null;
+                            if (sequence != view.ReadUInt32(Offset + 32)) continue;
+                            view.Write(Offset + 24, requested.Id);
+                        }
+                        return roster;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return null;
+        }
     }
 
     internal sealed class SessionTuningClient : IDisposable
@@ -91,8 +189,8 @@ namespace ApexSenseBridge.Common
             try
             {
                 mapping = MemoryMappedFile.OpenExisting(MappingName(token), MemoryMappedFileRights.ReadWrite);
-                var view = mapping.CreateViewAccessor(0, BlockSize, MemoryMappedFileAccess.ReadWrite);
-                if (view.ReadUInt32(0) != Magic || view.ReadUInt32(4) != Version)
+                var view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite);
+                if (view.Capacity < BlockSize || view.ReadUInt32(0) != Magic || view.ReadUInt32(4) != Version)
                 {
                     view.Dispose();
                     mapping.Dispose();
@@ -118,6 +216,9 @@ namespace ApexSenseBridge.Common
                 catch (AbandonedMutexException) { }
                 try
                 {
+                    var resident = SessionControllerRoster.Supported(view);
+                    if (resident && (change.AttachmentId == 0 || change.AttachmentId != view.ReadUInt32(140))) return false;
+                    if (!resident && change.AttachmentId != 0) return false;
                     var current = view.ReadUInt32(RequestOffset);
                     var odd = (current & ~1u) + 1u;
                     view.Write(RequestOffset, odd);
@@ -128,6 +229,14 @@ namespace ApexSenseBridge.Common
                     view.Write(RequestOffset + 16, FlagValue(change.TriggerEffectsOff));
                     view.Write(RequestOffset + 20, change.TouchpadProfile ?? Keep);
                     view.Write(RequestOffset + 24, change.ApexProfileSlot ?? Keep);
+                    if (resident)
+                    {
+                        // Clear the previous attachment's sticky process/Resonance fields.
+                        if (view.ReadUInt32(144) != change.AttachmentId)
+                            for (var offset = 0; offset < 24; offset += 4) view.Write(AudioOffset + offset, Keep);
+                        view.Write(144, change.AttachmentId);
+                        view.Write(148, odd + 1u);
+                    }
                     WriteAudio(0, change.AudioHaptics.HasValue ? FlagValue(change.AudioHaptics) : (uint?)null);
                     WriteAudio(4, change.AudioHapticsProcessId);
                     WriteAudio(8, change.AudioHapticsStrengthPercent);
@@ -137,6 +246,7 @@ namespace ApexSenseBridge.Common
                         ? FlagValue(change.AudioHapticsKeepGameVibration) : (uint?)null);
                     Thread.MemoryBarrier();
                     view.Write(RequestOffset, odd + 1u);
+                    change.SubmittedSequence = odd + 1u;
                     return true;
                 }
                 finally { writerLock.ReleaseMutex(); }
@@ -154,6 +264,7 @@ namespace ApexSenseBridge.Common
                 var state = new SessionTuningState
                 {
                     RequestSequence = view.ReadUInt32(AppliedOffset + 4),
+                    AttachmentId = SessionControllerRoster.Supported(view) ? view.ReadUInt32(140) : 0,
                     TriggerStrengthPercent = view.ReadUInt32(AppliedOffset + 8),
                     VibrationStrengthPercent = view.ReadUInt32(AppliedOffset + 12),
                     GripMute = view.ReadUInt32(AppliedOffset + 16) == 1u,

@@ -93,6 +93,13 @@ namespace ApexSenseBridgeTray.Services
             }
         }
 
+        private SessionTuningState ReadCurrentTuning(BridgeSession.SessionInfo info)
+        {
+            if (info.ControllerLost || info.Phase != SessionPhase.Ready) return null;
+            var state = backend.ReadApplied(info.Token);
+            return state != null && state.ControllerModel != 0 ? state : null;
+        }
+
         private Dictionary<string, object> Status(BridgeSession.SessionInfo info)
         {
             var result = Base(true);
@@ -103,7 +110,7 @@ namespace ApexSenseBridgeTray.Services
                 result["phase"] = "Stopped";
                 return result;
             }
-            var applied = backend.ReadApplied(info.Token);
+            var applied = ReadCurrentTuning(info);
             result["active"] = true;
             result["phase"] = info.Phase.ToString();
             result["owner"] = info.Owner ?? string.Empty;
@@ -111,7 +118,7 @@ namespace ApexSenseBridgeTray.Services
             result["profile"] = info.Profile ?? string.Empty;
             result["controller"] = info.Controller ?? string.Empty;
             result["controllerLost"] = info.ControllerLost;
-            result["canSave"] = store != null && IsTrayOwned(info);
+            result["canSave"] = applied != null && store != null && IsTrayOwned(info);
             result["profiles"] = ProfileNames;
             if (applied != null)
             {
@@ -125,10 +132,10 @@ namespace ApexSenseBridgeTray.Services
         {
             var info = backend.ReadSession();
             if (info == null) return Error("no_session");
-            var before = backend.ReadApplied(info.Token);
+            var before = ReadCurrentTuning(info);
             if (before == null) return Error("tuning_unavailable");
 
-            var change = new SessionTuningChange();
+            var change = new SessionTuningChange { AttachmentId = before.AttachmentId };
             var any = false;
             int number;
             if (TryNumber(request, "trigger", 0, 100, out number)) { change.TriggerStrengthPercent = (uint)number; any = true; }
@@ -145,14 +152,17 @@ namespace ApexSenseBridgeTray.Services
             while (waited <= AcknowledgeTimeoutMilliseconds)
             {
                 var now = backend.ReadApplied(info.Token);
-                if (now != null && now.RequestSequence != before.RequestSequence) { acknowledged = true; break; }
+                if (now != null && (now.ControllerModel != before.ControllerModel ||
+                                    now.AttachmentId != before.AttachmentId)) break;
+                if (now != null && now.RequestSequence == change.SubmittedSequence &&
+                    now.RequestSequence != before.RequestSequence) { acknowledged = true; break; }
                 System.Threading.Thread.Sleep(10);
                 waited += 10;
             }
 
             var saved = false;
             bool wantsSave;
-            if (TryFlag(request, "save", out wantsSave) && wantsSave && store != null && IsTrayOwned(info) &&
+            if (acknowledged && TryFlag(request, "save", out wantsSave) && wantsSave && store != null && IsTrayOwned(info) &&
                 (change.TriggerStrengthPercent.HasValue || change.VibrationStrengthPercent.HasValue))
             {
                 var game = info.Game;
