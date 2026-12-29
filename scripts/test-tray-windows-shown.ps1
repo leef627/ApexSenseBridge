@@ -90,7 +90,7 @@ try {
             $windowType.GetMethod("SelectGame", $flags).Invoke($target, @([int]$index)); Pump 5
             $shown[[bool]$games[$index].IsCustom] = "$($pad.Visibility)"
         }
-        if ($shown[$false] -ne "Collapsed" -or $shown[$true] -ne "Visible") { throw "The virtual controller choice is not limited to added games ($($shown[$false]), $($shown[$true]))." }
+        if ($shown[$false] -ne "Visible" -or $shown[$true] -ne "Visible") { throw "Missing virtual controller choice ($($shown[$false]), $($shown[$true]))." }
         $scenarios++
         # Stick touchpad list: Select opens, down previews, Back restores the choice, so nothing is saved.
         $call = { param($name, $arguments) $windowType.GetMethod($name, $flags).Invoke($target, [object[]]$arguments) }

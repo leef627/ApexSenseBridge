@@ -539,6 +539,7 @@ namespace ApexSenseBridgeTray
                 TileSettingZoneEmulation, TileSettingApex6Rate2kHz,
                 TileSettingSyncLightbar, RowLightbarBrightness,
                 RowGyroStrength, RowGyroYawStrength, TileStickTouchpadMode, TileStickTouchpadButton,
+                TileVirtualPadType, TileSettingPersistentPad, TileSettingAutoTakeover, TileSettingXboxGyroAim,
                 TileSettingDualBridge, TileSettingDualRumbleMirror,
                 TileAudioHaptics, RowAudioHapticsStrength, RowAudioHapticsDelay, TileAudioHapticsKeepVibration,
                 TileSpeakerAudioRouting, RowAudioGain, TileMicrophoneAudioRouting,
@@ -1205,6 +1206,10 @@ namespace ApexSenseBridgeTray
                 else if (item == TileSettingSyncLightbar) OnSettingSyncLightbarToggled(null, null);
                 else if (item == TileSettingZoneEmulation) OnSettingZoneEmulationToggled(null, null);
                 else if (item == TileSettingApex6Rate2kHz) OnSettingApex6Rate2kHzToggled(null, null);
+                else if (item == TileVirtualPadType) CmbVirtualPadType.IsDropDownOpen = true;
+                else if (item == TileSettingPersistentPad) OnSettingPersistentPadToggled(null, null);
+                else if (item == TileSettingAutoTakeover) OnSettingAutoTakeoverToggled(null, null);
+                else if (item == TileSettingXboxGyroAim) OnSettingXboxGyroAimToggled(null, null);
                 else if (item == TileSettingDualBridge) OnSettingDualBridgeToggled(null, null);
                 else if (item == TileSettingDualRumbleMirror) OnSettingDualRumbleMirrorToggled(null, null);
                 else if (item == TileSettingLanguage) OpenLanguagePicker();
@@ -1411,7 +1416,9 @@ namespace ApexSenseBridgeTray
             }
 
             int connectedControllers = controllerDetection != null ? controllerDetection.CandidateCount : 0;
-            bool hasChoice = connectedControllers > 1;
+            bool waitingForSelection = connectedControllers == 1 && sessionManager != null &&
+                sessionManager.IsPersistent && sessionManager.ControllerLost;
+            bool hasChoice = connectedControllers > 1 || waitingForSelection;
 
             Brush mutedStroke = (Brush)FindResource("TextMuted");
             Brush activeText = (Brush)FindResource("TextPrimary");
@@ -1439,7 +1446,7 @@ namespace ApexSenseBridgeTray
             // 2. Persistent Header Indicator (visible on all tabs, flat with no outline)
             if (TxtHeaderController != null)
             {
-                TxtHeaderController.Text = hasChoice ? shortLabel + " + " + (connectedControllers - 1) : shortLabel;
+                TxtHeaderController.Text = connectedControllers > 1 ? shortLabel + " + " + (connectedControllers - 1) : shortLabel;
                 TxtHeaderController.Foreground = isConnected ? activeText : mutedStroke;
             }
             if (BtnHeaderController != null)
@@ -1556,6 +1563,8 @@ namespace ApexSenseBridgeTray
             var list = controllerDetection.Controllers;
             if (list.Count < 2) return;
             string saved = settings.SelectedControllerKey ?? string.Empty;
+            if (controllerSwitchPending || (sessionManager != null && sessionManager.IsPersistent) ||
+                (saved.Length != 0 && settings.IsPersistent && !settings.AutoTakeover)) return;
             foreach (var controller in list)
                 if (string.Equals(controller.Key, saved, StringComparison.Ordinal)) return;
             var selected = controllerDetection.SelectedController;
@@ -1576,23 +1585,66 @@ namespace ApexSenseBridgeTray
             return !BridgeInUse();
         }
 
+        private async Task<bool> RequestControllerAsync(string token, SessionControllerChoice choice)
+        {
+            if (!SessionControllerRoster.Request(token, choice)) return false;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (!windowClosed && timer.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                await Task.Delay(150);
+                var current = BridgeSession.ReadActiveSession();
+                if (current == null || current.Token != token) return false;
+                if (current.Phase != SessionPhase.Ready || current.ControllerLost) continue;
+                var roster = SessionControllerRoster.Read(token);
+                if (roster != null && roster.IsActive(choice)) return true;
+            }
+            return false;
+        }
+
         private async void OpenControllerPicker()
         {
             if (controllerDetection == null || settings == null || controllerSwitchPending) return;
             var list = controllerDetection.Controllers;
-            if (list.Count < 2) return;
+            var active = BridgeSession.ReadActiveSession();
+            var roster = active != null && active.Phase == SessionPhase.Ready
+                ? SessionControllerRoster.Read(active.Token) : null;
             string bridgedKey = BridgedControllerKey();
+            if (roster != null)
+            {
+                list = roster.Choices.Select(c => new DetectedController { Key = c.Path, Model = c.Model }).ToList();
+                var row = roster.Choices.Find(c => c.Id == roster.ActiveId);
+                bridgedKey = row == null ? null : row.Path;
+                if (list.Count == 0) return;
+            }
+            else if (list.Count < 2) return;
             var selected = controllerDetection.SelectedController;
-            string currentKey = bridgedKey ?? (selected != null ? selected.Key : null);
-            var picker = new ControllerPickerWindow(list, currentKey, CanSwitchBridgeController(), bridgedKey != null) { Owner = this };
-            if (picker.ShowDialog() != true || string.IsNullOrEmpty(picker.SelectedKey)) return;
-            if (string.Equals(picker.SelectedKey, currentKey, StringComparison.Ordinal) || !CanSwitchBridgeController()) return;
-
+            string currentKey = roster != null ? bridgedKey : bridgedKey ?? (selected != null ? selected.Key : null);
             bool running = sessionManager != null && sessionManager.IsSessionActive;
+            bool canSwitch = roster != null || (CanSwitchBridgeController() && !(running && sessionManager.IsPersistent));
+            var picker = new ControllerPickerWindow(list, currentKey, canSwitch, bridgedKey != null) { Owner = this };
+            if (picker.ShowDialog() != true || string.IsNullOrEmpty(picker.SelectedKey) || !canSwitch) return;
+            if (string.Equals(picker.SelectedKey, currentKey, StringComparison.Ordinal)) return;
+            if (roster != null)
+            {
+                controllerSwitchPending = true;
+                try
+                {
+                    var target = roster.Choices.Find(c => c.Path == picker.SelectedKey);
+                    if (!await RequestControllerAsync(active.Token, target))
+                    {
+                        if (!windowClosed) MessageBox.Show(this, LocalizationManager.Get("Loc_ControllerPickerNotResponding"));
+                        return;
+                    }
+                }
+                finally { controllerSwitchPending = false; }
+            }
+            else if (!CanSwitchBridgeController() || (running && !await SwitchBridgeControllerAsync(picker.SelectedKey))) return;
+            if (windowClosed) return;
+            if (running && roster == null && !string.Equals(sessionManager.ActiveControllerKey,
+                picker.SelectedKey, StringComparison.OrdinalIgnoreCase) && !sessionManager.IsDual) return;
             settings.SelectedControllerKey = picker.SelectedKey;
             settings.Save();
-            controllerDetection.Select(picker.SelectedKey);
-            if (running) await SwitchBridgeControllerAsync(picker.SelectedKey);
+            controllerDetection.Select(picker.SelectedKey, publishModel: roster == null);
         }
 
         private string BridgedControllerKey()
@@ -1602,14 +1654,15 @@ namespace ApexSenseBridgeTray
             return external != null ? external.ControllerKey : null;
         }
 
-        private async Task SwitchBridgeControllerAsync(string key)
+        private async Task<bool> SwitchBridgeControllerAsync(string key)
         {
             controllerSwitchPending = true;
             string error = null;
             bool switched = false;
             try
             {
-                switched = await Task.Run(() => sessionManager.SwitchController(key, settings, out error));
+                switched = await Task.Run(() => key == null ? sessionManager.RestartForMode(settings, out error)
+                                                           : sessionManager.SwitchController(key, settings, out error));
             }
             catch (Exception ex)
             {
@@ -1617,7 +1670,7 @@ namespace ApexSenseBridgeTray
                 error = ex.Message;
             }
             finally { controllerSwitchPending = false; }
-            if (windowClosed) return;
+            if (windowClosed) return false;
             if (!switched)
             {
                 if (settings.ForcedProfile != "none" && !sessionManager.IsSessionActive)
@@ -1633,6 +1686,7 @@ namespace ApexSenseBridgeTray
             UpdateControllerStatus(lastControllerStatus);
             UpdateDashboardStatus();
             UpdateSettingsView();
+            return switched;
         }
 
         private void UpdateDashboardStatus()
@@ -2622,10 +2676,12 @@ namespace ApexSenseBridgeTray
             if (PnlGameTuningSliders == null || settings == null || game == null) return;
             UpdateGameAudioHaptics(game);
             var tuning = settings.GetGameTuning(game.Normalized);
-            bool xboxPad = settings.UsesXboxPad(game.Normalized);
-            RowGamePad.Visibility = game.IsCustom ? Visibility.Visible : Visibility.Collapsed;
-            TxtGamePad.Text = xboxPad ? "Xbox" : "DualSense";
-            if (tuning == null && (xboxPad || settings.GetGameAudioHaptics(game.Normalized).HasValue)) tuning = GlobalGameTuning();
+            var pad = settings.GetGamePad(game.Normalized);
+            RowGamePad.Visibility = Visibility.Visible;
+            SetOptionEnabled(RowGamePad, !settings.DualBridgeEnabled);
+            TxtGamePad.Text = VirtualPadLabel(pad);
+            if (tuning == null && (pad != "inherit" || settings.GetGameAudioHaptics(game.Normalized).HasValue))
+                tuning = GlobalGameTuning();
             updatingGameTuning = true;
             try
             {
@@ -2652,7 +2708,8 @@ namespace ApexSenseBridgeTray
             var game = SelectedGame;
             if (game == null || settings == null) return;
             bool hasCustom = settings.GetGameTuning(game.Normalized) != null ||
-                settings.GetGameAudioHaptics(game.Normalized).HasValue || settings.UsesXboxPad(game.Normalized);
+                settings.GetGameAudioHaptics(game.Normalized).HasValue || settings.GetGamePad(game.Normalized) != "inherit";
+            if (hasCustom && !ConfirmGamePadChange(game, "inherit")) return;
             settings.SetGameTuning(game.Normalized, game.Title, hasCustom ? null : GlobalGameTuning());
             if (hasCustom)
             {
@@ -3498,8 +3555,9 @@ namespace ApexSenseBridgeTray
             UpdateSettingToggle(BadgeSettingVersionStats, DotSettingVersionStats, settings.SendVersionStats);
             UpdateSettingToggle(BadgeSettingDualBridge, DotSettingDualBridge, settings.DualBridgeEnabled);
             UpdateSettingToggle(BadgeSettingDualRumbleMirror, DotSettingDualRumbleMirror, settings.DualRumbleMirrorEnabled);
-            CardControllerDual.Visibility = canEdit ? Visibility.Visible : Visibility.Collapsed;
-            TileSettingDualRumbleMirror.Visibility = settings.DualBridgeEnabled ? Visibility.Visible : Visibility.Collapsed;
+            CardControllerDual.Visibility = Visibility.Visible;
+            UpdateVirtualPadView();
+            SetOptionEnabled(TileSettingDualRumbleMirror, settings.DualBridgeEnabled);
             UpdateSettingToggle(BadgeSettingSyncLightbar, DotSettingSyncLightbar, displayed.SyncLightbar);
             UpdateSettingToggle(BadgeSettingZoneEmulation, DotSettingZoneEmulation, settings.ZoneEmulation);
             UpdateSettingToggle(BadgeSettingApex6Rate2kHz, DotSettingApex6Rate2kHz, settings.Apex6Rate2kHz);
@@ -3615,7 +3673,7 @@ namespace ApexSenseBridgeTray
             var openCombo = OpenStickTouchpadCombo();
             if (openCombo != null)
             {
-                if (!available) CloseStickTouchpadCombo(openCombo, true);
+                if (!available && openCombo != CmbVirtualPadType) CloseStickTouchpadCombo(openCombo, true);
                 return;
             }
             FillStickTouchpadCombo(CmbStickTouchpadMode, TraySettings.StickTouchpadModes, mode,
@@ -3639,7 +3697,7 @@ namespace ApexSenseBridgeTray
 
         private ComboBox OpenStickTouchpadCombo()
         {
-            return new[] { CmbStickTouchpadMode, CmbStickTouchpadButton }
+            return new[] { CmbStickTouchpadMode, CmbStickTouchpadButton, CmbVirtualPadType }
                 .FirstOrDefault(combo => combo != null && combo.IsDropDownOpen);
         }
 
@@ -3674,6 +3732,7 @@ namespace ApexSenseBridgeTray
 
         private string StickTouchpadSetting(ComboBox combo)
         {
+            if (combo == CmbVirtualPadType) return settings.VirtualControllerType;
             return combo == CmbStickTouchpadMode
                 ? TraySettings.NormalizeChoice(settings.StickTouchpadMode, TraySettings.StickTouchpadModes)
                 : TraySettings.NormalizeChoice(settings.StickTouchpadButton, TraySettings.StickTouchpadButtonsFor(lastControllerStatus));
@@ -3685,6 +3744,11 @@ namespace ApexSenseBridgeTray
             if (settings == null || selected == null) return;
             if (selected.Id != StickTouchpadSetting(combo))
             {
+                if (combo == CmbVirtualPadType)
+                {
+                    ChangeVirtualMode(selected.Id, settings.DualBridgeEnabled);
+                    return;
+                }
                 if (combo == CmbStickTouchpadMode) settings.StickTouchpadMode = selected.Id;
                 else settings.StickTouchpadButton = selected.Id;
                 settings.Save();
@@ -3844,11 +3908,25 @@ namespace ApexSenseBridgeTray
             UpdateGameAudioHaptics(game);
         }
 
+        private bool ConfirmGamePadChange(GameItemViewModel game, string next)
+        {
+            if (sessionManager == null || !sessionManager.IsSessionActive || sessionManager.IsDual ||
+                settings.VirtualControllerType != "auto" || sessionManager.UsesXboxPad == (next == "xbox"))
+                return true;
+            var current = sessionManager.AudioHapticsGameTitle;
+            if (!string.Equals(current, game.Title, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(current, game.Normalized, StringComparison.OrdinalIgnoreCase)) return true;
+            return !sessionManager.IsBusy && ConfirmControllerRestart();
+        }
+
         private void OnGamePadClick(object sender, MouseButtonEventArgs e)
         {
             var game = SelectedGame;
-            if (game == null || settings == null || !game.IsCustom) return;
-            settings.SetGameXboxPad(game.Normalized, game.Title, !settings.UsesXboxPad(game.Normalized));
+            if (game == null || settings == null || settings.DualBridgeEnabled) return;
+            var current = settings.GetGamePad(game.Normalized);
+            var next = current == "inherit" ? "dualsense" : current == "dualsense" ? "xbox" : "inherit";
+            if (!ConfirmGamePadChange(game, next)) return;
+            settings.SetGamePad(game.Normalized, game.Title, next);
             settings.Save();
             UpdateGameTuningPanel();
         }
@@ -4249,17 +4327,93 @@ namespace ApexSenseBridgeTray
             UpdateSettingsView();
         }
 
-        private void OnSettingDualBridgeToggled(object sender, MouseButtonEventArgs e)
+        private static void SetOptionEnabled(FrameworkElement row, bool enabled)
         {
-            if (settings == null) return;
-            settings.DualBridgeEnabled = !settings.DualBridgeEnabled;
+            row.IsEnabled = enabled;
+            row.Opacity = enabled ? 1.0 : 0.45;
+        }
+
+        private static string VirtualPadLabel(string id)
+        {
+            if (id == "auto") return LocalizationManager.Get("Loc_DetectionMethodAuto");
+            if (id == "inherit") return LocalizationManager.Get("Loc_InheritPad");
+            return id == "xbox" ? "Xbox 360" : "DualSense";
+        }
+
+        private void UpdateVirtualPadView()
+        {
+            if (!CmbVirtualPadType.IsDropDownOpen)
+                FillStickTouchpadCombo(CmbVirtualPadType, VirtualControllerPreferences.PadTypes,
+                    settings.VirtualControllerType, VirtualPadLabel);
+            UpdateSettingToggle(BadgeSettingPersistentPad, DotSettingPersistentPad, settings.PersistentVirtualController);
+            UpdateSettingToggle(BadgeSettingAutoTakeover, DotSettingAutoTakeover, settings.AutoTakeover);
+            UpdateSettingToggle(BadgeSettingXboxGyroAim, DotSettingXboxGyroAim, settings.XboxGyroAim);
+            SetOptionEnabled(TileVirtualPadType, !settings.DualBridgeEnabled);
+            SetOptionEnabled(TileSettingPersistentPad, !settings.DualBridgeEnabled);
+            SetOptionEnabled(TileSettingAutoTakeover, settings.IsPersistent);
+            SetOptionEnabled(TileSettingXboxGyroAim, !settings.DualBridgeEnabled && settings.VirtualControllerType != "dualsense");
+            SetOptionEnabled(TileSettingWaitController, !settings.IsPersistent);
+        }
+
+        private bool ConfirmControllerRestart()
+        {
+            return MessageBox.Show(this, LocalizationManager.Get("Loc_VirtualPadRestart"), "ApexSenseBridge",
+                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }
+
+        private async void ChangeVirtualMode(string pad, bool dual)
+        {
+            if (controllerSwitchPending || settings == null) return;
+            bool running = sessionManager != null && sessionManager.IsSessionActive;
+            string title = running ? sessionManager.AudioHapticsGameTitle : null;
+            bool xbox = !dual && (pad == "xbox" || (pad == "auto" && settings.UsesXboxPad(title)));
+            bool rebuild = running && (dual != sessionManager.IsDual || xbox != sessionManager.UsesXboxPad);
+            if (rebuild && (sessionManager.IsBusy || !ConfirmControllerRestart()))
+            {
+                UpdateVirtualPadView();
+                return;
+            }
+            settings.VirtualControllerType = pad;
+            settings.DualBridgeEnabled = dual;
             settings.Save();
             UpdateSettingsView();
+            UpdateGameTuningPanel();
+            if (rebuild) await SwitchBridgeControllerAsync(null);
+        }
+
+        private void OnSettingPersistentPadToggled(object sender, MouseButtonEventArgs e)
+        {
+            if (settings == null || settings.DualBridgeEnabled) return;
+            settings.PersistentVirtualController = !settings.PersistentVirtualController;
+            settings.Save();
+            UpdateSettingsView();
+        }
+
+        private void OnSettingAutoTakeoverToggled(object sender, MouseButtonEventArgs e)
+        {
+            if (settings == null || !settings.IsPersistent) return;
+            settings.AutoTakeover = !settings.AutoTakeover;
+            settings.Save();
+            UpdateSettingsView();
+        }
+
+        private void OnSettingXboxGyroAimToggled(object sender, MouseButtonEventArgs e)
+        {
+            if (settings == null || settings.DualBridgeEnabled || settings.VirtualControllerType == "dualsense") return;
+            settings.XboxGyroAim = !settings.XboxGyroAim;
+            settings.Save();
+            UpdateSettingsView();
+        }
+
+        private void OnSettingDualBridgeToggled(object sender, MouseButtonEventArgs e)
+        {
+            if (settings != null) ChangeVirtualMode(settings.VirtualControllerType, !settings.DualBridgeEnabled);
         }
 
         private void OnSettingDualRumbleMirrorToggled(object sender, MouseButtonEventArgs e)
         {
             if (settings == null) return;
+            if (!settings.DualBridgeEnabled) return;
             settings.DualRumbleMirrorEnabled = !settings.DualRumbleMirrorEnabled;
             settings.Save();
             UpdateSettingsView();

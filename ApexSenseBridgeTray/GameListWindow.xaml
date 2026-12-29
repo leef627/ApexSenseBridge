@@ -1338,6 +1338,54 @@
                                         </StackPanel>
                                     </Border>
 
+                                    <Border Style="{StaticResource SectionCard}" x:Name="CardVirtualController">
+                                        <StackPanel>
+                                            <TextBlock Text="{DynamicResource Loc_GamePadTitle}" Style="{StaticResource SectionTitle}"/>
+                                            <Border x:Name="TileVirtualPadType" Style="{StaticResource SettingRow}"
+                                                    ToolTip="{DynamicResource Loc_VirtualPadHint}">
+                                                <DockPanel>
+                                                    <ComboBox x:Name="CmbVirtualPadType" DockPanel.Dock="Right" Style="{StaticResource RowCombo}"
+                                                              DisplayMemberPath="Label" AutomationProperties.Name="{DynamicResource Loc_VirtualPadType}"
+                                                              SelectionChanged="OnStickTouchpadSelectionChanged" DropDownClosed="OnStickTouchpadDropDownClosed"/>
+                                                    <TextBlock Text="{DynamicResource Loc_VirtualPadType}" Style="{StaticResource RowLabel}"/>
+                                                </DockPanel>
+                                            </Border>
+                                            <Border x:Name="TileSettingPersistentPad" Style="{StaticResource SettingRow}" Cursor="Hand"
+                                                    MouseLeftButtonDown="OnSettingPersistentPadToggled" ToolTip="{DynamicResource Loc_PersistentPadTooltip}">
+                                                <DockPanel>
+                                                    <Border x:Name="BadgeSettingPersistentPad" DockPanel.Dock="Right" CornerRadius="12" Width="44" Height="24"
+                                                            Background="{DynamicResource ControlBackground}" VerticalAlignment="Center">
+                                                        <Ellipse x:Name="DotSettingPersistentPad" Width="16" Height="16" HorizontalAlignment="Left" Margin="4,0,0,0"
+                                                                 Fill="{DynamicResource TextMuted}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{DynamicResource Loc_PersistentPad}" Style="{StaticResource RowLabel}"/>
+                                                </DockPanel>
+                                            </Border>
+                                            <Border x:Name="TileSettingAutoTakeover" Style="{StaticResource SettingRow}" Cursor="Hand"
+                                                    MouseLeftButtonDown="OnSettingAutoTakeoverToggled" ToolTip="{DynamicResource Loc_AutoTakeoverTooltip}">
+                                                <DockPanel>
+                                                    <Border x:Name="BadgeSettingAutoTakeover" DockPanel.Dock="Right" CornerRadius="12" Width="44" Height="24"
+                                                            Background="{DynamicResource ControlBackground}" VerticalAlignment="Center">
+                                                        <Ellipse x:Name="DotSettingAutoTakeover" Width="16" Height="16" HorizontalAlignment="Left" Margin="4,0,0,0"
+                                                                 Fill="{DynamicResource TextMuted}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{DynamicResource Loc_AutoTakeover}" Style="{StaticResource RowLabel}"/>
+                                                </DockPanel>
+                                            </Border>
+                                            <Border x:Name="TileSettingXboxGyroAim" Style="{StaticResource SettingRow}" Cursor="Hand"
+                                                    MouseLeftButtonDown="OnSettingXboxGyroAimToggled" ToolTip="{DynamicResource Loc_XboxGyroAimTooltip}">
+                                                <DockPanel>
+                                                    <Border x:Name="BadgeSettingXboxGyroAim" DockPanel.Dock="Right" CornerRadius="12" Width="44" Height="24"
+                                                            Background="{DynamicResource ControlBackground}" VerticalAlignment="Center">
+                                                        <Ellipse x:Name="DotSettingXboxGyroAim" Width="16" Height="16" HorizontalAlignment="Left" Margin="4,0,0,0"
+                                                                 Fill="{DynamicResource TextMuted}"/>
+                                                    </Border>
+                                                    <TextBlock Text="{DynamicResource Loc_XboxGyroAim}" Style="{StaticResource RowLabel}"/>
+                                                </DockPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+
                                     <Border Style="{StaticResource SectionCard}" x:Name="CardControllerDual">
                                         <StackPanel>
                                             <TextBlock Text="{DynamicResource Loc_DualBridgeSection}" Style="{StaticResource SectionTitle}"/>

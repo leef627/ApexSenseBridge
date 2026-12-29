@@ -64,6 +64,8 @@ try {
     $manager = New-Object ApexSenseBridgeTray.Services.EngineSessionManager
     $service = New-Object ApexSenseBridgeTray.Services.CloudGameListService
     $settings = New-Object ApexSenseBridgeTray.Models.TraySettings
+    # Simulate a local failed launch even when an installed engine owns the OS mutex.
+    $managerType.GetField("externalSessionProbe", $flags).SetValue($manager, [Func[bool]]{ return $false })
     $monitor = $ctor.Invoke([object[]]@($service.psobject.BaseObject, $manager.psobject.BaseObject, $null, $settings.psobject.BaseObject, $false))
     $window = New-Object ApexSenseBridgeTray.GameListWindow -ArgumentList @(
         $service, $settings, $null, $manager, $monitor, $null, "dashboard")

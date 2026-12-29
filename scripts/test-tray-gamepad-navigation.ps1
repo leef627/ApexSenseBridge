@@ -35,10 +35,10 @@ try {
     foreach ($model in @("apex5", "apex6")) { $settings.GetControllerCalibration($model).SyncLightbar = $true }
     $common = "NavSettingsGeneral,NavSettingsController"
     $expected = @{
-        "apex4" = "RowGripVibrations,RowTriggerStrength,RowVibrationStrength,RowVibrationThreshold,RowGyroStrength,RowGyroYawStrength,TileSettingDualBridge,TileSettingDualRumbleMirror"
-        "apex5" = "RowGripVibrations,RowTriggerStrength,RowVibrationStrength,RowVibrationThreshold,TileSettingZoneEmulation,TileSettingSyncLightbar,RowLightbarBrightness,TileStickTouchpadMode,TileSettingDualBridge,TileSettingDualRumbleMirror"
-        "apex6" = "RowGripVibrations,RowTriggerStrength,RowVibrationStrength,TileSettingApex6Rate2kHz,TileSettingSyncLightbar,RowLightbarBrightness,TileStickTouchpadMode,TileSettingDualBridge,TileSettingDualRumbleMirror"
-        "disconnected" = ""
+        "apex4" = "RowGripVibrations,RowTriggerStrength,RowVibrationStrength,RowVibrationThreshold,RowGyroStrength,RowGyroYawStrength,TileVirtualPadType,TileSettingPersistentPad,TileSettingAutoTakeover,TileSettingDualBridge"
+        "apex5" = "RowGripVibrations,RowTriggerStrength,RowVibrationStrength,RowVibrationThreshold,TileSettingZoneEmulation,TileSettingSyncLightbar,RowLightbarBrightness,TileStickTouchpadMode,TileVirtualPadType,TileSettingPersistentPad,TileSettingAutoTakeover,TileSettingDualBridge"
+        "apex6" = "RowGripVibrations,RowTriggerStrength,RowVibrationStrength,TileSettingApex6Rate2kHz,TileSettingSyncLightbar,RowLightbarBrightness,TileStickTouchpadMode,TileVirtualPadType,TileSettingPersistentPad,TileSettingAutoTakeover,TileSettingDualBridge"
+        "disconnected" = "TileVirtualPadType,TileSettingPersistentPad,TileSettingAutoTakeover,TileSettingDualBridge"
     }
     (Get-Control "NavSettingsController").IsChecked = $true
     foreach ($status in @("apex4", "apex5", "apex6", "disconnected")) {
@@ -72,7 +72,16 @@ try {
     $count++
 
     Call "SetSettingsNav" @([int]1, [int]0)
-    if ($windowType.GetField("settingsCol", $flags).GetValue($window) -ne 0) { throw "Focus stayed on an empty column" }
+    if ($windowType.GetField("settingsCol", $flags).GetValue($window) -ne 1) { throw "Offline controller options are inaccessible" }
+    $settings.VirtualControllerType = "xbox"
+    Call "UpdateSettingsView"
+    if (!(Get-Control "TileSettingXboxGyroAim").IsEnabled) {throw "Xbox gyro unavailable offline"}
+    $settings.DualBridgeEnabled = $true
+    Call "UpdateSettingsView"
+    if ((Get-Control "TileVirtualPadType").IsEnabled -or !(Get-Control "TileSettingDualRumbleMirror").IsEnabled) {throw "Dual mode conflict"}
+    $settings.DualBridgeEnabled = $false
+    $settings.VirtualControllerType = "dualsense"
+    Call "UpdateSettingsView"
     $count++
 
     # D-pad left/right adjusts the focused slider by one tick, within bounds.
