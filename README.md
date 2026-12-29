@@ -70,8 +70,9 @@ All three work by USB cable or with their 2.4 GHz receiver. The APEX 4 must be i
 In public testing. The [changelog](CHANGELOG.md) has the complete list and says what is not checked yet.
 
 - **Resonance (APEX 6 Pro, experimental):** haptics made from the sound of games that have none. See [Resonance](docs/SETTINGS.md#resonance-sound-haptics-apex-6-pro-experimental).
+- **Persistent virtual controller** in this build. Choose DualSense (default), Xbox 360, or Automatic under Settings → Controller. Start a single bridge without a physical pad, switch between verified APEX devices, or leave it waiting with neutral input. [Mode selection and recovery](docs/SETTINGS.md#virtual-controller).
 - **Two APEX controllers at the same time**, each with its own virtual DualSense. **Not yet checked with two controllers.**
-- **Virtual Xbox controller** for a game that you added. **Not yet checked in a game.**
+- **Virtual Xbox controller** globally or by game, including manual activation without a game. **Not yet checked in a game.**
 - **Add a game missing from the list**, and settings per game under continuous activation.
 - **Start with Windows, activate at launch and wait for the controller**, from the Tray settings.
 - **Battery level in the Tray** (APEX 5 and APEX 6 Pro).

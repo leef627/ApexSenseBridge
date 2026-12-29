@@ -9,7 +9,7 @@
 - [Several controllers](#several-controllers)
 - [Audio routing](#audio-routing)
 - [Resonance: sound haptics](#resonance-sound-haptics-apex-6-pro-experimental)
-- [Virtual Xbox controller](#virtual-xbox-controller-for-one-game)
+- [Virtual Controller](#virtual-controller)
 - [Disconnection recovery](#disconnection-recovery)
 
 ## Navigation and Languages
@@ -36,10 +36,10 @@
   APEX 5 and APEX 6 Pro).
 - **Force continuous activation** keeps the bridge on whatever runs. The settings saved for a
   game still apply while that game runs.
-- **Start with Windows**, **activate the bridge at launch** (waits for a controller, then turns
-  on Force continuous activation) and **wait for the controller indefinitely** are three
-  separate switches. With the last one, a controller that is off no longer turns continuous
-  activation off.
+- **Start with Windows** launches the Tray. **Activate the bridge at launch** requests a
+  manual session. A persistent single bridge can start empty. The standard mode can wait
+  for a controller before it starts. When neither manual nor automatic activation is
+  requested, the Tray stays idle.
 - The diagnostic panel can start an .exe file once the bridge is ready.
 
 **`ApexSenseBridgeTray.exe --force-always-on`** starts the Tray with Force continuous
@@ -92,18 +92,40 @@ saves your Space Station lighting in `%LOCALAPPDATA%\ApexSenseBridge\apex6_led_b
 sends at most one color every 1.5 s and 300 per session, and restores your lighting at the end
 of the session, or at the next start if the session was killed.
 
+## Virtual Controller
+
+In **Settings → Controller**, the virtual controller section stays available without a
+physical device. The default is one persistent DualSense. Xbox 360 also works with
+manual activation and no game entry. With **Automatic**, choose **Customize → Virtual
+controller** on any game to cycle between the global setting, DualSense and Xbox 360.
+Unspecified games use DualSense. A fixed global type overrides each game's choice.
+Changing the output type or switching between one and two controllers during an active
+Tray session requires confirmation and recreates the virtual device.
+
+- **Persistent virtual controller** keeps the same device and its audio endpoints for
+  the entire activation. The virtual controller sends neutral input while offline.
+- **Automatic takeover** lets another verified APEX assume control after a disconnect.
+  Disable it to wait for the chosen HID path or explicitly select another controller.
+- **Xbox gyro aiming with LT** adds motion to the right stick while LT is held. It is
+  independent of the choice of virtual device. Persistence, takeover, gyro aiming and
+  rumble sharing preferences take effect on the next bridge start.
+- The Playnite extension reads the saved mode preferences when launching a game.
+  Its own activation rules, remapping and onboard profiles remain in effect.
+
 ## Several Controllers
 
 - **Two controllers at once:** when two APEX controllers are connected and awake at the start,
   each one gets its own virtual DualSense. The controller chosen in the Tray is the first
-  player. Turn off **Use two controllers together** to bridge only the chosen one.
+  player. **Use two controllers together** is off by default. When enabled it overrides
+  the single-controller options but retains their values. The official dual supervisor
+  can fall back to one standard session when a pair is unavailable.
 - When a game only vibrates the first controller, the second one vibrates too; this can be
   turned off.
 - With two controllers, audio routing, Resonance, per-game onboard slots and changing settings
   during a session are not available.
 - **Choosing a controller:** click the controller in the top bar, or press View on a gamepad
-  outside the Games tab. During a Tray session, the bridge stops and starts again with the new
-  controller; the virtual DualSense disappears for a few seconds.
+  outside the Games tab. A persistent session confirms the new active path before saving it
+  as the preferred controller. Standard sessions still restart on a switch.
 
 ## Audio Routing
 
@@ -141,8 +163,9 @@ engines and rain into grip vibration. Nothing is recorded or sent.
 - It is on by default for games that are not in the supported list, and off for the
   games of the list. The **Resonance** page of the Tray settings turns it off
   everywhere, and the **Customize** options of a game change it for that game.
-- For a game missing from the list, turn on **Force continuous activation** with
-  automatic game detection, or use **Add a game**. The Tray follows an unlisted game once
+- For a game missing from the list, turn on **Force continuous activation**
+  or use **Add a game**. A manual single bridge can detect audio targets even with
+  automatic activation disabled. The Tray follows an unlisted game once
   it is in front, when Windows knows it as a game, when it is in a store's game folder,
   when it comes with common game libraries, or when it is full screen. Browsers and common
   video players are left out.
@@ -158,24 +181,28 @@ engines and rain into grip vibration. Nothing is recorded or sent.
 - A game that sends its own DualSense haptics keeps them. The sound haptics come back
   after 20 seconds without any.
 
-## Virtual Xbox Controller for One Game
+## Xbox and command-line options
 
-Some games outside the supported list only vibrate with an Xbox controller. Add the game
-with **Add a game**, open its **Customize** options and change **Virtual controller** from
-**DualSense** to **Xbox**. Games of the supported list always use the DualSense.
+Xbox 360 exposes sticks, buttons, triggers and vibration. It has no DualSense speaker,
+microphone, touchpad or adaptive triggers. The integrated backend excludes its own
+XInput slot from input selection.
 
-- DualSense stays the default. The bridge goes back to it when the game closes.
-- Vibration, buttons, sticks and triggers work as on an Xbox controller. While you hold
-  the left trigger, the gyroscope moves the right stick.
-- An Xbox controller has no adaptive triggers, touchpad, speaker or microphone, so these
-  are off for that game.
-- With two APEX controllers connected, the bridge uses only the first one for that game.
-- The command-line equivalent is `--virtual-pad xbox`. The Playnite extension does not
-  offer this choice yet.
+- Use \`bridge-triggers --persistent\` for a resident DualSense or add \`--virtual-pad xbox\`
+  for Xbox. Optional switches are \`--no-auto-takeover\` and \`--no-xbox-gyro\`.
+- Use \`bridge-dual\` for the official two-controller mode. It does not accept
+  \`--persistent\`. With one controller, omitting \`--persistent\` retains timed recovery.
 
 ## Disconnection Recovery
 
-**Switching the controller off and on.** Turning the controller off, letting it fall asleep or unplugging it during a session does
+**Persistent mode.** The first verified controller starts the visibility snapshot.
+Verified peers and Space Station proxies join the same isolation list. The engine
+checks it about every five seconds while attached and every two seconds while waiting.
+Pending profile and routing restores are keyed by physical device. APEX 4/5 can resume
+persistent trigger effects and lights. APEX 6 Pro waits for fresh trigger commands.
+Rumble and PCM are never replayed. Stopping the activation removes the virtual device
+and restores the previous ordinary HidHide configuration. Inverse mode is refused.
+
+**Standard mode (persistence off).** Turning the controller off, letting it fall asleep or unplugging it during a session does
 not end the session. The virtual DualSense stays connected with neutral input,
 so the game never sees a controller disappear, does not need to be restarted
 and does not change its button prompts. The bridge waits up to 10 minutes (the
