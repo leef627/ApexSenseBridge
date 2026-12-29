@@ -206,6 +206,54 @@ std::unique_ptr<asb::platform::VirtualDualSenseAudioRouter> startAudioRouting(
     return {};
 }
 
+bool startVerifiedXbox(dualsense::VirtualDualSense& backend,
+                       const dualsense::DualSenseInputState& initialInput,
+                       dualsense::VirtualDualSense::FeedbackHandler feedback,
+                       const std::function<bool()>& stopRequested,
+                       dualsense::VirtualDualSenseStartupResult& result, std::string& error) {
+    std::vector<unsigned int> xinputBaseline;
+    const auto newXInputSlot = [&xinputBaseline]() -> std::optional<unsigned int> {
+        for (const auto slot : asb::platform::connectedXInputGamepads()) {
+            if (std::find(xinputBaseline.begin(), xinputBaseline.end(), slot) ==
+                xinputBaseline.end()) return slot;
+        }
+        return std::nullopt;
+    };
+    const auto probeXbox = [&](std::string& probeError)
+        -> std::optional<asb::dualsense::VirtualDualSenseReadiness> {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(6500);
+        while (std::chrono::steady_clock::now() < deadline && !stopRequested()) {
+            if (const auto slot = newXInputSlot()) {
+                asb::platform::setVirtualXInputSlot(slot);
+                std::cout << "virtual_xbox_slot=" << *slot << '\n';
+                return asb::dualsense::VirtualDualSenseReadiness{};
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        probeError = "Windows did not report the virtual Xbox controller.";
+        return std::nullopt;
+    };
+    const auto waitForXboxRemoval = [&newXInputSlot](std::string& removalError) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+        while (newXInputSlot()) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                removalError = "The previous virtual Xbox controller is still connected.";
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return true;
+    };
+    dualsense::VirtualDualSenseStartupHooks hooks{};
+    hooks.stopRequested = stopRequested;
+    hooks.beforeAttempt = [&](std::size_t) {
+        platform::setVirtualXInputSlot(std::nullopt);
+        xinputBaseline = platform::connectedXInputGamepads();
+    };
+    return dualsense::startVerifiedVirtualDualSense(backend, initialInput, std::move(feedback),
+        probeXbox, waitForXboxRemoval, 2, result, error, hooks);
+}
+
 struct ResidentPad {
     bool activationReady = false;
     std::vector<asb::HidDeviceInfo> startupPeers;
@@ -843,39 +891,6 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         virtualProbeReports.push_back(std::move(report));
         return readiness;
     };
-    std::vector<unsigned int> xinputBaseline;
-    const auto newXInputSlot = [&xinputBaseline]() -> std::optional<unsigned int> {
-        for (const auto slot : asb::platform::connectedXInputGamepads()) {
-            if (std::find(xinputBaseline.begin(), xinputBaseline.end(), slot) ==
-                xinputBaseline.end()) return slot;
-        }
-        return std::nullopt;
-    };
-    const auto probeXbox = [&](std::string& probeError)
-        -> std::optional<asb::dualsense::VirtualDualSenseReadiness> {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(6500);
-        while (std::chrono::steady_clock::now() < deadline && !stopRequested()) {
-            if (const auto slot = newXInputSlot()) {
-                asb::platform::setVirtualXInputSlot(slot);
-                std::cout << "virtual_xbox_slot=" << *slot << '\n';
-                return asb::dualsense::VirtualDualSenseReadiness{};
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        probeError = "Windows did not report the virtual Xbox controller.";
-        return std::nullopt;
-    };
-    const auto waitForXboxRemoval = [&newXInputSlot](std::string& removalError) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
-        while (newXInputSlot()) {
-            if (std::chrono::steady_clock::now() >= deadline) {
-                removalError = "The previous virtual Xbox controller is still connected.";
-                return false;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        return true;
-    };
     const auto waitForRemoval = [&dualSenseBaseline, &dualSenseProbeEnvironment,
                                  &startup](std::string& removalError) {
         startup.enter("virtual-dualsense");
@@ -885,9 +900,8 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
     };
     asb::dualsense::VirtualDualSenseStartupHooks startupHooks{};
     startupHooks.stopRequested = stopRequested;
-    startupHooks.beforeAttempt = [&dualSenseBaseline, &xinputBaseline, xbox = options.virtualXbox](std::size_t) {
-        if (xbox) xinputBaseline = asb::platform::connectedXInputGamepads();
-        else dualSenseBaseline.reset(snapshotDualSensePaths());
+    startupHooks.beforeAttempt = [&dualSenseBaseline](std::size_t) {
+        dualSenseBaseline.reset(snapshotDualSensePaths());
     };
 
     if (stopRequested()) return cancelStartup();
@@ -897,15 +911,10 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         startupResult = resident->ready;
         if (!virtualDualSense->open(error, {})) return failSession(6, error);
         startupResult.inputReadyAt = startupResult.verifiedAt = Clock::now();
-    } else if (!asb::dualsense::startVerifiedVirtualDualSense(
-            *virtualDualSense, initialInput, feedbackHandler,
-            options.virtualXbox
-                ? asb::dualsense::VirtualDualSenseFirmwareProbe(probeXbox)
-                : asb::dualsense::VirtualDualSenseFirmwareProbe(probeFirmware),
-            options.virtualXbox
-                ? asb::dualsense::VirtualDualSenseRemovalWait(waitForXboxRemoval)
-                : asb::dualsense::VirtualDualSenseRemovalWait(waitForRemoval),
-            2, startupResult, error, startupHooks)) {
+    } else if (!(options.virtualXbox
+        ? startVerifiedXbox(*virtualDualSense, initialInput, feedbackHandler, stopRequested, startupResult, error)
+        : asb::dualsense::startVerifiedVirtualDualSense(*virtualDualSense, initialInput, feedbackHandler,
+              probeFirmware, waitForRemoval, 2, startupResult, error, startupHooks))) {
         if (audioProtectionFuture.valid()) {
             (void)audioProtectionFuture.get();
         }
@@ -1447,8 +1456,8 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
                       : std::string{})
               << "All APEX controls are proxied through " << inputBackend
               << (options.virtualXbox
-                      ? " into the virtual Xbox controller; the gyro moves the right stick "
-                        "while LT is held.\n"
+                      ? (options.xboxGyro ? " into the virtual Xbox controller with LT gyro aiming.\n"
+                                          : " into the virtual Xbox controller without gyro aiming.\n")
                       : " into the virtual DualSense.\n")
               << "Virtual controller backend: "
               << virtualDualSense->stats().backendVersion << ".\n"
@@ -3313,41 +3322,48 @@ int commandBridgeTriggers(int argc, char** argv) {
         return g_stopRequested.load(std::memory_order_relaxed) || (globalSessionStop && globalSessionStop->stopRequested()) ||
                (sessionControl && sessionControl->stopRequested()) || Clock::now() >= deadline;
     };
-    resolveAudioDefaults(options);
-    if (!options.persistent || options.parallelChild || options.virtualXbox) {
+    if (!options.virtualXbox) resolveAudioDefaults(options);
+    if (!options.persistent || options.parallelChild) {
         return runPhysicalSession(std::move(options), globalSessionStop.get(), sessionControl.get(),
                                   sessionTuning.get(), {}, nullptr, []{ return false; });
     }
 
     ResidentPad host;
     const auto idleOptions = bridgeBackendOptions(options, false);
-    host.backend = asb::dualsense::createVirtualDualSense(idleOptions);
-    std::string audioError;
-    if (!host.audio.capture(audioError)) std::cerr << "Default audio snapshot: " << audioError << '\n';
-    asb::dualsense::VirtualDualSenseBaseline baseline(snapshotDualSensePaths());
-    auto environment = makeVirtualDualSenseProbeEnvironment(stopped);
-    asb::dualsense::VirtualDualSenseStartupHooks hooks{};
-    hooks.stopRequested = stopped;
-    hooks.beforeAttempt = [&](std::size_t){baseline.reset(snapshotDualSensePaths());};
-    auto probe = [&](std::string& why) {
-        asb::dualsense::VirtualDualSenseProbeReport report{};
-        return asb::dualsense::probeNewVirtualDualSense(baseline, {}, environment, report, why);
-    };
-    auto removed = [&](std::string& why) {
-        return asb::dualsense::waitForVirtualDualSenseRemoval(baseline, environment,
-            std::chrono::seconds(2), std::chrono::milliseconds(150), why);
-    };
-    if (!asb::dualsense::startVerifiedVirtualDualSense(*host.backend, {},
-            [&](const auto& frame){host.route(frame);}, probe, removed, 2, host.ready, error, hooks))
-        return failSession(6, "Persistent virtual DualSense startup failed: " + error);
+    if (options.virtualXbox) {
+        host.backend = dualsense::createVirtualXbox360(idleOptions);
+        if (!startVerifiedXbox(*host.backend, {}, [&](const auto& frame) { host.route(frame); },
+                               stopped, host.ready, error))
+            return failSession(6, "Persistent Xbox 360 startup failed: " + error);
+    } else {
+        host.backend = asb::dualsense::createVirtualDualSense(idleOptions);
+        std::string audioError;
+        if (!host.audio.capture(audioError)) std::cerr << "Default audio snapshot: " << audioError << '\n';
+        asb::dualsense::VirtualDualSenseBaseline baseline(snapshotDualSensePaths());
+        auto environment = makeVirtualDualSenseProbeEnvironment(stopped);
+        asb::dualsense::VirtualDualSenseStartupHooks hooks{};
+        hooks.stopRequested = stopped;
+        hooks.beforeAttempt = [&](std::size_t){baseline.reset(snapshotDualSensePaths());};
+        auto probe = [&](std::string& why) {
+            asb::dualsense::VirtualDualSenseProbeReport report{};
+            return asb::dualsense::probeNewVirtualDualSense(baseline, {}, environment, report, why);
+        };
+        auto removed = [&](std::string& why) {
+            return asb::dualsense::waitForVirtualDualSenseRemoval(baseline, environment,
+                std::chrono::seconds(2), std::chrono::milliseconds(150), why);
+        };
+        if (!asb::dualsense::startVerifiedVirtualDualSense(*host.backend, {},
+                [&](const auto& frame){host.route(frame);}, probe, removed, 2, host.ready, error, hooks))
+            return failSession(6, "Persistent virtual DualSense startup failed: " + error);
+        // APEX 6 may join after launch, so prepare the endpoint before the first Ready.
+        const bool prepareHaptics = options.controllerCalibrations[2]
+            ? options.controllerCalibrations[2]->rumble : options.routeRumble;
+        if (host.audio.captured() && !host.audio.protectAfterVirtualDualSenseStart(
+                std::chrono::milliseconds(2000), audioError, prepareHaptics))
+            std::cerr << "Default audio protection: " << audioError << '\n';
+        host.audioRouter = startAudioRouting(options, *host.backend, host.audio);
+    }
     if (sessionControl) sessionControl->markProgress(asb::platform::SessionProgress::VirtualReady);
-    // APEX 6 may join after launch, so prepare the endpoint before the first Ready.
-    const bool prepareHaptics = options.controllerCalibrations[2]
-        ? options.controllerCalibrations[2]->rumble : options.routeRumble;
-    if (host.audio.captured() && !host.audio.protectAfterVirtualDualSenseStart(
-            std::chrono::milliseconds(2000), audioError, prepareHaptics))
-        std::cerr << "Default audio protection: " << audioError << '\n';
-    host.audioRouter = startAudioRouting(options, *host.backend, host.audio);
     auto nextIsolationCheck = (Clock::time_point::min)();
     bool retainedVerified = false;
     std::string lastIsolationReport;
@@ -3391,7 +3407,7 @@ int commandBridgeTriggers(int argc, char** argv) {
         lastIsolationReport.clear();
         nextIsolationCheck = (Clock::time_point::min)();
         (void)checkWaitingIsolation();
-        std::cout << "Persistent virtual DualSense ready; waiting for a physical controller." << std::endl;
+        std::cout << "Persistent virtual controller ready; waiting for a physical controller." << std::endl;
         return true;
     };
     // Prepared launches consume Ready as permission to start the game. Probe
@@ -3439,7 +3455,7 @@ int commandBridgeTriggers(int argc, char** argv) {
     std::map<std::wstring, platform::VerifiedControllerChoice> idleChoices;
     std::map<std::wstring, Clock::time_point> retryAfter;
     while (!stopped()) {
-        if (!host.backend->connected()) return failSession(7,"Persistent virtual DualSense disconnected");
+        if (!host.backend->connected()) return failSession(7,"Persistent virtual controller disconnected");
         if (!checkWaitingIsolation()) {
             asb::cli::sleepUnlessStopped(std::chrono::milliseconds(250), stopped);
             continue;
@@ -3509,13 +3525,14 @@ int commandBridgeTriggers(int argc, char** argv) {
     }
     host.audioRouter.reset();
     host.backend->close();
+    if (options.virtualXbox) platform::setVirtualXInputSlot(std::nullopt);
     if (host.isolation.active()) {
         if (!host.isolation.restore(error, true))
             return failSession(11, "Cannot restore HidHide settings: " + error);
         std::cout << "hidkeep session ended; original configuration restored" << std::endl;
     }
     if (sessionControl && !sessionControl->publish(asb::platform::SessionPhase::Stopped, 0,
-        "Activation ended; virtual DualSense removed.", error)) return 13;
+        "Activation ended; virtual controller removed.", error)) return 13;
     return 0;
 }
 

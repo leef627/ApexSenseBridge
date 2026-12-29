@@ -71,7 +71,7 @@ void addGyro(const DualSenseInputState& state, double& x, double& y) noexcept {
 
 } // namespace
 
-XboxPadState buildXboxPadState(const DualSenseInputState& state) noexcept {
+XboxPadState buildXboxPadState(const DualSenseInputState& state, bool gyroAim) noexcept {
     XboxPadState pad{};
     pad.buttons = xboxButtons(state);
     pad.leftTrigger = state.l2;
@@ -80,7 +80,7 @@ XboxPadState buildXboxPadState(const DualSenseInputState& state) noexcept {
     pad.leftY = axisCounts(-axisUnit(state.ly));
     double rightX = axisUnit(state.rx);
     double rightY = -axisUnit(state.ry);
-    addGyro(state, rightX, rightY);
+    if (gyroAim) addGyro(state, rightX, rightY);
     pad.rightX = axisCounts(rightX);
     pad.rightY = axisCounts(rightY);
     return pad;

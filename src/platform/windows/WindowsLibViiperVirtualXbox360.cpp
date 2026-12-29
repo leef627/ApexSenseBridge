@@ -128,7 +128,7 @@ public:
     }
 
     bool updateInput(const DualSenseInputState& state, std::string& error) override {
-        const auto pad = buildXboxPadState(state);
+        const auto pad = buildXboxPadState(state, options_.xboxGyro);
         DeviceState raw{};
         raw.buttons = pad.buttons;
         raw.leftTrigger = pad.leftTrigger;

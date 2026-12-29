@@ -29,7 +29,7 @@ inline constexpr double kGyroStickRestDegreesPerSecond = 1.5;
 inline constexpr double kGyroStickFullDegreesPerSecond = 150.0;
 inline constexpr double kGyroStickDeadzone = 0.24;
 
-[[nodiscard]] XboxPadState buildXboxPadState(const DualSenseInputState& state) noexcept;
+[[nodiscard]] XboxPadState buildXboxPadState(const DualSenseInputState& state, bool gyroAim = true) noexcept;
 
 [[nodiscard]] DualSenseFeedback xboxRumbleFeedback(std::uint8_t leftMotor,
                                                    std::uint8_t rightMotor) noexcept;

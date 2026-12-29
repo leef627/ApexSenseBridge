@@ -449,6 +449,10 @@ int commandDualBridge(int argc, char** argv) {
         std::cerr << error << '\n' << bridgeCommandUsage() << '\n';
         return 1;
     }
+    if (options.persistent) {
+        std::cerr << "--persistent requires a single virtual controller.\n";
+        return 1;
+    }
     if (options.deviceIndex || options.parallelChild) {
         std::cerr << "bridge-dual accepts neither a device index nor --parallel-child.\n";
         return 1;

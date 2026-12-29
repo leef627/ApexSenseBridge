@@ -63,6 +63,8 @@ void testGyroAimsOnlyWhileAiming() {
     assert(buildXboxPadState(state).rightX == 0);
     state.l2 = 200;
     const auto right = buildXboxPadState(state);
+    const auto disabled = buildXboxPadState(state, false);
+    assert(disabled.rightX == 0 && disabled.rightY == 0 && disabled.leftTrigger == state.l2);
     assert(right.rightX > 0 && right.rightY == 0);
     state.gyroY = rate(60.0);
     assert(buildXboxPadState(state).rightX < 0);

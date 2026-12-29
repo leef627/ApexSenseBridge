@@ -47,6 +47,11 @@ int main() {
     auto resident = parse({"--persistent", "--reattach-seconds", "0"});
     assert(resident.succeeded && resident.options.persistent);
     assert(!resident.options.duration);
+    auto xboxResident = parse({"--persistent", "--no-auto-takeover", "--virtual-pad", "xbox", "--no-xbox-gyro"});
+    assert(xboxResident.succeeded && xboxResident.options.virtualXbox && !xboxResident.options.autoTakeover);
+    assert(!asb::cli::bridgeBackendOptions(xboxResident.options, false).xboxGyro);
+    assert(resident.options.autoTakeover && resident.options.xboxGyro);
+    assert(!parse({"--parallel-child", "--persistent"}).succeeded);
     auto residentAudio = resident.options;
     for (bool rumble : {false, true}) {
         residentAudio.routeRumble = rumble;
