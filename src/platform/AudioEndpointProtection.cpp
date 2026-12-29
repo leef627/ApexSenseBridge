@@ -1,5 +1,6 @@
 #include "platform/AudioEndpointProtection.h"
 
+#include <algorithm>
 #include <cwctype>
 #include <string>
 
@@ -12,6 +13,12 @@ std::wstring upperAscii(std::wstring_view value) {
         character = static_cast<wchar_t>(std::towupper(character));
     }
     return result;
+}
+
+bool sameId(std::wstring_view a, std::wstring_view b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](wchar_t x, wchar_t y) {
+        return std::towupper(x) == std::towupper(y);
+    });
 }
 
 } // namespace
@@ -59,6 +66,30 @@ HapticAudioFormatStatus classifyHapticAudioFormat(
 }
 
 namespace detail {
+
+bool AudioEndpointSnapshot::wasActive(std::wstring_view id) const {
+    return std::any_of(activeIds.begin(), activeIds.end(),
+                       [id](const auto& original) { return sameId(id, original); });
+}
+
+bool AudioEndpointSnapshot::isNewDualSense(const AudioEndpoint& endpoint) const {
+    return !wasActive(endpoint.id) &&
+           matchesVirtualDualSenseAudioIdentity(endpoint.instanceId, endpoint.friendlyName);
+}
+
+const std::wstring* AudioEndpointSnapshot::restoreTarget(
+    std::size_t role, std::wstring_view current, std::span<const AudioEndpoint> active) const {
+    const auto& previous = defaults.at(role);
+    if (previous.empty() || current.empty() || wasActive(current)) return nullptr;
+    if (sameId(current, previous)) return nullptr;
+    bool redirected = false;
+    bool available = false;
+    for (const auto& endpoint : active) {
+        if (sameId(endpoint.id, current)) redirected = isNewDualSense(endpoint);
+        if (sameId(endpoint.id, previous)) available = true;
+    }
+    return redirected && available ? &previous : nullptr;
+}
 
 bool matchesVirtualDualSenseAudioIdentity(
     std::wstring_view deviceInstanceId,

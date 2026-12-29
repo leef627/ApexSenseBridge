@@ -215,7 +215,7 @@ int commandVirtualDs(int argc, char** argv) {
                   << "APEX routing is disabled; only a static neutral input state is exposed.\n"
                   << (audioProtection.status() ==
                               asb::platform::AudioDefaultProtectionStatus::Restored
-                          ? "Windows default playback was restored to the original device; DualSense haptic audio remains available.\n"
+                          ? "Redirected Windows audio defaults were restored; DualSense haptic audio remains available.\n"
                           : "")
                   << (commandOptions.duration ? "Capturing feedback...\n"
                                               : "Capturing feedback; press Ctrl+C to stop cleanly.\n");

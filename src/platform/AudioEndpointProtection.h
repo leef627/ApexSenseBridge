@@ -1,11 +1,14 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace asb::platform {
 
@@ -41,7 +44,7 @@ struct HapticAudioFormat {
     std::uint32_t physicalSpeakerMask) noexcept;
 
 // Takes a snapshot before VIIPER creates its virtual DualSense, then restores
-// only roles that Windows redirected to the newly-created controller endpoint.
+// only playback and recording roles redirected to the new controller endpoints.
 // The endpoint itself stays enabled so games can continue to send haptic audio.
 class VirtualDualSenseAudioEndpointProtection {
 public:
@@ -70,6 +73,24 @@ private:
 };
 
 namespace detail {
+
+struct AudioEndpoint {
+    std::wstring id;
+    std::wstring instanceId;
+    std::wstring friendlyName;
+};
+
+// One snapshot per direction. Keep the original (opaque) ID for Windows writes.
+struct AudioEndpointSnapshot {
+    std::array<std::wstring, 3> defaults{};
+    std::vector<std::wstring> activeIds;
+
+    [[nodiscard]] bool wasActive(std::wstring_view id) const;
+    [[nodiscard]] bool isNewDualSense(const AudioEndpoint& endpoint) const;
+    [[nodiscard]] const std::wstring* restoreTarget(
+        std::size_t role, std::wstring_view current,
+        std::span<const AudioEndpoint> active) const;
+};
 
 // Kept platform-independent so the strict virtual-audio identity guard can be
 // unit-tested without reading or changing the machine's audio configuration.

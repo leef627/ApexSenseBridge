@@ -3349,10 +3349,24 @@ int commandBridgeTriggers(int argc, char** argv) {
         auto environment = makeVirtualDualSenseProbeEnvironment(stopped);
         asb::dualsense::VirtualDualSenseStartupHooks hooks{};
         hooks.stopRequested = stopped;
+        // Windows can redirect the microphone before the HID firmware probe
+        // finishes. Start protection alongside that probe, once per creation.
+        const bool prepareHaptics = options.controllerCalibrations[2]
+            ? options.controllerCalibrations[2]->rumble : options.routeRumble;
         hooks.beforeAttempt = [&](std::size_t){baseline.reset(snapshotDualSensePaths());};
         auto probe = [&](std::string& why) {
+            std::future<bool> audioProtection;
+            if (host.audio.captured()) {
+                audioProtection = std::async(std::launch::async, [&host, &audioError, prepareHaptics]() {
+                    return host.audio.protectAfterVirtualDualSenseStart(
+                        std::chrono::milliseconds(2000), audioError, prepareHaptics);
+                });
+            }
             asb::dualsense::VirtualDualSenseProbeReport report{};
-            return asb::dualsense::probeNewVirtualDualSense(baseline, {}, environment, report, why);
+            auto readiness = asb::dualsense::probeNewVirtualDualSense(baseline, {}, environment, report, why);
+            if (audioProtection.valid() && !audioProtection.get())
+                std::cerr << "Default audio protection: " << audioError << '\n';
+            return readiness;
         };
         auto removed = [&](std::string& why) {
             return asb::dualsense::waitForVirtualDualSenseRemoval(baseline, environment,
@@ -3361,12 +3375,6 @@ int commandBridgeTriggers(int argc, char** argv) {
         if (!asb::dualsense::startVerifiedVirtualDualSense(*host.backend, {},
                 [&](const auto& frame){host.route(frame);}, probe, removed, 2, host.ready, error, hooks))
             return failSession(6, "Persistent virtual DualSense startup failed: " + error);
-        // APEX 6 may join after launch, so prepare the endpoint before the first Ready.
-        const bool prepareHaptics = options.controllerCalibrations[2]
-            ? options.controllerCalibrations[2]->rumble : options.routeRumble;
-        if (host.audio.captured() && !host.audio.protectAfterVirtualDualSenseStart(
-                std::chrono::milliseconds(2000), audioError, prepareHaptics))
-            std::cerr << "Default audio protection: " << audioError << '\n';
         host.audioRouter = startAudioRouting(options, *host.backend, host.audio);
     }
     if (sessionControl) sessionControl->markProgress(asb::platform::SessionProgress::VirtualReady);

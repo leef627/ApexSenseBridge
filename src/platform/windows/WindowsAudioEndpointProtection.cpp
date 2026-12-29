@@ -17,13 +17,11 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cwctype>
 #include <iomanip>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
-#include <unordered_set>
 #include <vector>
 
 namespace asb::platform {
@@ -75,25 +73,14 @@ private:
     bool uninitialize_ = false;
 };
 
-struct EndpointInfo {
-    std::wstring id;
-    std::wstring instanceId;
-    std::wstring friendlyName;
-};
+using detail::AudioEndpoint;
+using detail::AudioEndpointSnapshot;
 
 std::string hresultMessage(std::string_view operation, HRESULT result) {
     std::ostringstream message;
     message << operation << " failed (HRESULT 0x" << std::hex << std::uppercase
             << static_cast<unsigned long>(result) << ").";
     return message.str();
-}
-
-std::wstring normalized(std::wstring_view value) {
-    std::wstring result(value);
-    for (auto& character : result) {
-        character = static_cast<wchar_t>(std::towupper(character));
-    }
-    return result;
 }
 
 bool getEndpointId(IMMDevice* device, std::wstring& id, std::string& error) {
@@ -161,24 +148,24 @@ bool createEnumerator(ComPtr<IMMDeviceEnumerator>& enumerator, std::string& erro
     return true;
 }
 
-bool enumerateActiveRenderEndpoints(
-    IMMDeviceEnumerator* enumerator,
-    std::vector<EndpointInfo>& endpoints,
+bool enumerateActiveEndpoints(
+    IMMDeviceEnumerator* enumerator, EDataFlow flow,
+    std::vector<AudioEndpoint>& endpoints,
     std::string& error,
-    const std::unordered_set<std::wstring>* readIdentityForIdsNotIn) {
+    const AudioEndpointSnapshot* baseline) {
     endpoints.clear();
     ComPtr<IMMDeviceCollection> collection;
     HRESULT result = enumerator->EnumAudioEndpoints(
-        eRender, DEVICE_STATE_ACTIVE, &collection);
+        flow, DEVICE_STATE_ACTIVE, &collection);
     if (FAILED(result)) {
-        error = hresultMessage("Active playback endpoint enumeration", result);
+        error = hresultMessage("Active audio endpoint enumeration", result);
         return false;
     }
 
     UINT count = 0;
     result = collection->GetCount(&count);
     if (FAILED(result)) {
-        error = hresultMessage("Playback endpoint count", result);
+        error = hresultMessage("Audio endpoint count", result);
         return false;
     }
 
@@ -187,15 +174,14 @@ bool enumerateActiveRenderEndpoints(
         ComPtr<IMMDevice> device;
         if (FAILED(collection->Item(index, &device))) continue;
 
-        EndpointInfo endpoint;
+        AudioEndpoint endpoint;
         std::string ignored;
         if (!getEndpointId(device.Get(), endpoint.id, ignored)) continue;
         // Capturing the baseline only needs stable endpoint IDs. Walking every
         // endpoint's device topology can block for seconds on dormant Bluetooth
         // or HDMI devices. After DualSense creation, resolve the expensive
         // identity properties only for endpoints absent from that baseline.
-        if (readIdentityForIdsNotIn &&
-            !readIdentityForIdsNotIn->contains(normalized(endpoint.id))) {
+        if (baseline && !baseline->wasActive(endpoint.id)) {
             endpoint.instanceId = getAudioControllerInstanceId(device.Get(), enumerator);
             endpoint.friendlyName = readStringProperty(device.Get(), PKEY_Device_FriendlyName);
         }
@@ -205,16 +191,16 @@ bool enumerateActiveRenderEndpoints(
 }
 
 bool getDefaultEndpointId(
-    IMMDeviceEnumerator* enumerator, ERole role,
+    IMMDeviceEnumerator* enumerator, EDataFlow flow, ERole role,
     std::wstring& id, std::string& error) {
     ComPtr<IMMDevice> endpoint;
-    const HRESULT result = enumerator->GetDefaultAudioEndpoint(eRender, role, &endpoint);
+    const HRESULT result = enumerator->GetDefaultAudioEndpoint(flow, role, &endpoint);
     if (result == E_NOTFOUND || result == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
         id.clear();
         return true;
     }
     if (FAILED(result)) {
-        error = hresultMessage("Default playback endpoint query", result);
+        error = hresultMessage("Default audio endpoint query", result);
         return false;
     }
     return getEndpointId(endpoint.Get(), id, error);
@@ -231,6 +217,7 @@ bool createPolicyConfig(ComPtr<IPolicyConfig>& policy, std::string& error) {
     return true;
 }
 
+constexpr std::array kFlows{eRender, eCapture};
 constexpr std::array<ERole, 3> kRoles{
     eConsole, eMultimedia, eCommunications,
 };
@@ -300,8 +287,7 @@ HapticAudioFormat inspectHapticAudioFormat(
 } // namespace
 
 struct VirtualDualSenseAudioEndpointProtection::Impl {
-    std::array<std::wstring, kRoles.size()> defaultEndpointIds{};
-    std::unordered_set<std::wstring> activeEndpointIds{};
+    std::array<AudioEndpointSnapshot, kFlows.size()> snapshots{};
     AudioDefaultProtectionStatus status = AudioDefaultProtectionStatus::NotCaptured;
     std::size_t restoredRoles = 0;
     bool captured = false;
@@ -317,8 +303,7 @@ bool VirtualDualSenseAudioEndpointProtection::capture(std::string& error) noexce
     impl_->captured = false;
     impl_->restoredRoles = 0;
     impl_->status = AudioDefaultProtectionStatus::NotCaptured;
-    impl_->activeEndpointIds.clear();
-    impl_->defaultEndpointIds = {};
+    impl_->snapshots = {};
     impl_->virtualEndpointId.clear();
     error.clear();
 
@@ -336,39 +321,28 @@ bool VirtualDualSenseAudioEndpointProtection::capture(std::string& error) noexce
             return false;
         }
 
-        for (std::size_t index = 0; index < kRoles.size(); ++index) {
-            if (!getDefaultEndpointId(
-                    enumerator.Get(), kRoles[index],
-                    impl_->defaultEndpointIds[index], error)) {
+        for (const auto flow : kFlows) {
+            auto& snapshot = impl_->snapshots[flow];
+            std::vector<AudioEndpoint> endpoints;
+            if (!enumerateActiveEndpoints(enumerator.Get(), flow, endpoints, error, nullptr)) {
                 impl_->status = AudioDefaultProtectionStatus::Failed;
                 return false;
             }
-        }
-
-        std::vector<EndpointInfo> endpoints;
-        if (!enumerateActiveRenderEndpoints(
-                enumerator.Get(), endpoints, error, nullptr)) {
-            impl_->status = AudioDefaultProtectionStatus::Failed;
-            return false;
-        }
-        for (const auto& endpoint : endpoints) {
-            impl_->activeEndpointIds.insert(normalized(endpoint.id));
-        }
-
-        const bool hasDefault = std::any_of(
-            impl_->defaultEndpointIds.begin(), impl_->defaultEndpointIds.end(),
-            [](const auto& id) { return !id.empty(); });
-        if (!hasDefault) {
-            impl_->status = AudioDefaultProtectionStatus::Failed;
-            error = "Windows has no default playback endpoint to preserve.";
-            return false;
+            for (auto& endpoint : endpoints) snapshot.activeIds.push_back(std::move(endpoint.id));
+            for (std::size_t index = 0; index < kRoles.size(); ++index) {
+                if (!getDefaultEndpointId(enumerator.Get(), flow, kRoles[index],
+                                          snapshot.defaults[index], error)) {
+                    impl_->status = AudioDefaultProtectionStatus::Failed;
+                    return false;
+                }
+            }
         }
 
         impl_->captured = true;
         return true;
     } catch (...) {
         impl_->status = AudioDefaultProtectionStatus::Failed;
-        error = "Unexpected failure while capturing the default playback endpoints.";
+        error = "Unexpected failure while capturing the default audio endpoints.";
         return false;
     }
 }
@@ -381,7 +355,7 @@ bool VirtualDualSenseAudioEndpointProtection::protectAfterVirtualDualSenseStart(
                                             : HapticAudioFormatStatus::NotRequested};
     if (!impl_->captured) {
         impl_->status = AudioDefaultProtectionStatus::Failed;
-        error = "The default playback endpoints were not captured before DualSense creation.";
+        error = "The default audio endpoints were not captured before DualSense creation.";
         return false;
     }
 
@@ -399,130 +373,113 @@ bool VirtualDualSenseAudioEndpointProtection::protectAfterVirtualDualSenseStart(
             return false;
         }
 
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
-        std::optional<std::chrono::steady_clock::time_point> candidateObservedAt;
-        std::optional<std::chrono::steady_clock::time_point> lastRestoreAt;
-        bool restored = false;
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
+        const auto deadline = Clock::now() + timeout;
+        std::array<std::optional<Clock::time_point>, kFlows.size()> observed{};
+        std::array<std::array<bool, kRoles.size()>, kFlows.size()> restored{};
+        auto settleUntil = Clock::now();
+        ComPtr<IPolicyConfig> policy;
+        const auto& microphones = impl_->snapshots[eCapture].defaults;
+        const bool protectMic = std::any_of(microphones.begin(), microphones.end(),
+                                            [](const auto& id) { return !id.empty(); });
         bool hapticFormatInspected = false;
+        impl_->virtualEndpointId.clear();
 
-        while (std::chrono::steady_clock::now() <= deadline ||
-               (candidateObservedAt &&
-                std::chrono::steady_clock::now() <
-                    *candidateObservedAt + std::chrono::milliseconds(500))) {
-            std::vector<EndpointInfo> endpoints;
-            if (!enumerateActiveRenderEndpoints(
-                    enumerator.Get(), endpoints, error, &impl_->activeEndpointIds)) {
-                impl_->status = AudioDefaultProtectionStatus::Failed;
-                return false;
-            }
-
-            std::unordered_set<std::wstring> candidates;
-            for (const auto& endpoint : endpoints) {
-                const auto endpointId = normalized(endpoint.id);
-                if (!impl_->activeEndpointIds.contains(endpointId) &&
-                    detail::matchesVirtualDualSenseAudioIdentity(
-                        endpoint.instanceId, endpoint.friendlyName)) {
-                    candidates.insert(endpointId);
-                }
-            }
-
-            const auto now = std::chrono::steady_clock::now();
-            if (inspectHapticFormat && !hapticFormatInspected && candidateObservedAt &&
-                now >= *candidateObservedAt + std::chrono::milliseconds(250) &&
-                !candidates.empty()) {
-                // Do not select a controller by name when multiple new audio
-                // endpoints match. Reading is harmless, but a positive result
-                // for the wrong endpoint would conceal the real configuration.
-                impl_->hapticFormat = {HapticAudioFormatStatus::Unknown};
-                if (candidates.size() == 1) {
-                    const auto endpoint = std::find_if(endpoints.begin(), endpoints.end(),
-                        [&candidates](const auto& info) {
-                            return candidates.contains(normalized(info.id));
-                        });
-                    if (endpoint != endpoints.end()) {
-                        // Endpoint IDs are opaque. Pass the exact GetId value,
-                        // not the normalized key used for identity comparisons.
-                        impl_->hapticFormat = inspectHapticAudioFormat(enumerator.Get(), endpoint->id);
-                    }
-                }
-                hapticFormatInspected = true;
-            }
-            if (!candidates.empty() && !candidateObservedAt) {
-                candidateObservedAt = now;
-            }
-            if (candidates.size() == 1 && impl_->virtualEndpointId.empty()) {
-                for (const auto& endpoint : endpoints) {
-                    if (candidates.contains(normalized(endpoint.id))) {
-                        impl_->virtualEndpointId = endpoint.id;
-                        break;
-                    }
-                }
-            }
-
-            bool redirected = false;
-            if (!candidates.empty()) {
-                for (const auto role : kRoles) {
-                    std::wstring current;
-                    if (!getDefaultEndpointId(enumerator.Get(), role, current, error)) {
-                        impl_->status = AudioDefaultProtectionStatus::Failed;
-                        return false;
-                    }
-                    if (candidates.contains(normalized(current))) {
-                        redirected = true;
-                        break;
-                    }
-                }
-            }
-
-            if (redirected) {
-                ComPtr<IPolicyConfig> policy;
-                if (!createPolicyConfig(policy, error)) {
+        // Playback and recording can appear in either order. Do not finish on
+        // speaker arrival while Windows is still publishing the microphone.
+        for (;;) {
+            bool wroteDefault = false;
+            for (const auto flow : kFlows) {
+                if (flow == eCapture && !protectMic) continue;
+                const auto& baseline = impl_->snapshots[flow];
+                std::vector<AudioEndpoint> endpoints;
+                if (!enumerateActiveEndpoints(enumerator.Get(), flow, endpoints, error, &baseline)) {
                     impl_->status = AudioDefaultProtectionStatus::Failed;
                     return false;
                 }
-                for (std::size_t index = 0; index < kRoles.size(); ++index) {
-                    const auto& previous = impl_->defaultEndpointIds[index];
-                    if (previous.empty()) continue;
-                    const HRESULT result = policy->SetDefaultEndpoint(
-                        previous.c_str(), kRoles[index]);
-                    if (FAILED(result)) {
-                        impl_->status = AudioDefaultProtectionStatus::Failed;
-                        error = hresultMessage("Default playback endpoint restoration", result);
-                        return false;
+
+                const AudioEndpoint* candidate = nullptr;
+                bool ambiguous = false;
+                for (const auto& endpoint : endpoints) {
+                    if (!baseline.isNewDualSense(endpoint)) continue;
+                    if (candidate) {
+                        ambiguous = true;
+                        break;
+                    }
+                    candidate = &endpoint;
+                }
+
+                const auto now = Clock::now();
+                if (!candidate) continue;
+                if (!observed[flow]) {
+                    observed[flow] = now;
+                    settleUntil = now + 500ms;
+                }
+
+                // Only the speaker endpoint supports haptic configuration.
+                if (flow == eRender) {
+                    if (!ambiguous) impl_->virtualEndpointId = candidate->id;
+                    if (inspectHapticFormat && !hapticFormatInspected &&
+                        now >= *observed[flow] + 250ms) {
+                        impl_->hapticFormat = ambiguous
+                            ? HapticAudioFormat{HapticAudioFormatStatus::Unknown}
+                            : inspectHapticAudioFormat(enumerator.Get(), candidate->id);
+                        hapticFormatInspected = true;
                     }
                 }
-                if (!restored) {
-                    impl_->restoredRoles = static_cast<std::size_t>(std::count_if(
-                        impl_->defaultEndpointIds.begin(), impl_->defaultEndpointIds.end(),
-                        [](const auto& id) { return !id.empty(); }));
+
+                for (std::size_t index = 0; index < kRoles.size(); ++index) {
+                    std::wstring current;
+                    if (!getDefaultEndpointId(enumerator.Get(), flow, kRoles[index], current, error)) {
+                        impl_->status = AudioDefaultProtectionStatus::Failed;
+                        return false;
+                    }
+                    const auto* previous = baseline.restoreTarget(index, current, endpoints);
+                    if (!previous) continue;
+                    if (!policy && !createPolicyConfig(policy, error)) {
+                        impl_->status = AudioDefaultProtectionStatus::Failed;
+                        return false;
+                    }
+                    const HRESULT result = policy->SetDefaultEndpoint(previous->c_str(), kRoles[index]);
+                    if (FAILED(result)) {
+                        impl_->status = AudioDefaultProtectionStatus::Failed;
+                        error = hresultMessage(flow == eRender ? "Default playback endpoint restoration"
+                                                              : "Default recording endpoint restoration", result);
+                        return false;
+                    }
+                    if (!restored[flow][index]) {
+                        restored[flow][index] = true;
+                        ++impl_->restoredRoles;
+                    }
+                    wroteDefault = true;
+                    settleUntil = (std::max)(settleUntil, Clock::now() + 250ms);
                 }
-                restored = true;
-                lastRestoreAt = now;
             }
 
-            // Remain briefly after endpoint arrival/restoration: Windows can
-            // publish the three roles a few milliseconds apart.
-            if (candidateObservedAt && !restored &&
-                now >= *candidateObservedAt + std::chrono::milliseconds(500)) {
-                impl_->status = AudioDefaultProtectionStatus::Unchanged;
-                return true;
+            // Let staggered role updates settle, including a late first
+            // observation. Bound retries if another program keeps switching.
+            const auto now = Clock::now();
+            const bool allObserved = observed[eRender] && (!protectMic || observed[eCapture]);
+            if ((allObserved || now >= deadline) && now >= settleUntil) break;
+            if (now >= deadline + 500ms) {
+                if (wroteDefault) {
+                    impl_->status = AudioDefaultProtectionStatus::Failed;
+                    error = "Windows default audio endpoints did not stabilize.";
+                    return false;
+                }
+                break;
             }
-            if (lastRestoreAt &&
-                now >= *lastRestoreAt + std::chrono::milliseconds(250)) {
-                impl_->status = AudioDefaultProtectionStatus::Restored;
-                return true;
-            }
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            std::this_thread::sleep_for(25ms);
         }
 
-        impl_->status = restored
-            ? AudioDefaultProtectionStatus::Restored
-            : AudioDefaultProtectionStatus::VirtualEndpointNotObserved;
+        if (impl_->restoredRoles) impl_->status = AudioDefaultProtectionStatus::Restored;
+        else if (observed[eRender] || observed[eCapture]) impl_->status = AudioDefaultProtectionStatus::Unchanged;
+        else impl_->status = AudioDefaultProtectionStatus::VirtualEndpointNotObserved;
         return true;
     } catch (...) {
         impl_->status = AudioDefaultProtectionStatus::Failed;
-        error = "Unexpected failure while protecting the default playback endpoint.";
+        error = "Unexpected failure while protecting the default audio endpoints.";
         return false;
     }
 }
