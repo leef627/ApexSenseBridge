@@ -428,6 +428,11 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         options.speakerAudioRouting = false;
         options.microphoneAudioRouting = false;
         options.verifyVirtualInput = false;
+        // Stick touchpad mapping suppresses the physical stick. Xbox has no
+        // touch surface and must keep the original stick for aiming.
+        options.touchpadStickMode = asb::dualsense::TouchpadStickMode::Off;
+        options.touchpadProfile = asb::dualsense::TouchpadGestureProfile::None;
+        options.syncLightbar = false;
     }
     const auto apex4TriggerCapability =
         asb::flydigi::classifyApex4TriggerInterface(device->info());
@@ -676,7 +681,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
                                    : std::chrono::milliseconds(1),
         error);
     if (initialStatus == asb::platform::PhysicalInputStatus::Timeout && restartFrozenOutput(false)) {
-        // Settle the recorded transport on the next bind. Reopen the input
+        // Settle the recorded transport before the next bind. Reopen the input
         // source so that no pre-restart reports can grant launch permission.
         std::string why;
         if (!resident->isolation.releaseControllerSettings(why)) return failSession(11, why);
@@ -685,6 +690,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         if (!inputSource) return failSession(8, error);
         inputBackend = std::string(inputSource->backendName());
         inputSource->setBatteryState(initialInput.batteryPercent, initialInput.chargeState);
+        inputSource->setRearButtonBindings(options.rearButtonBindings);
         initialStatus = inputSource->waitForState(initialInput, std::chrono::milliseconds(1000), error);
     }
     if (initialStatus != asb::platform::PhysicalInputStatus::State) {
@@ -2078,7 +2084,7 @@ int runPhysicalSession(BridgeCommandOptions options, asb::platform::GlobalSessio
         if (change.vibrationStrengthPercent) options.vibrationStrengthPercent = *change.vibrationStrengthPercent;
         if (change.gripMute) liveGripMute = *change.gripMute;
         if (change.triggerEffectsOff) liveTriggerEffectsOff = *change.triggerEffectsOff;
-        if (change.touchpadProfile) {
+        if (!options.virtualXbox && change.touchpadProfile) {
             options.touchpadProfile =
                 static_cast<asb::dualsense::TouchpadGestureProfile>(*change.touchpadProfile);
             touchpadGestureMapper.setProfile(options.touchpadProfile);
@@ -3263,7 +3269,6 @@ int commandBridgeTriggers(int argc, char** argv) {
                      "isolation are managed by the dual-bridge supervisor.\n";
     }
 
-
     // A controller can go to sleep while a previous session is isolated. The
     // watchdog normally restores HidHide immediately, but run the idempotent
     // recovery here as well before enumerating a freshly-woken controller.
@@ -3330,6 +3335,7 @@ int commandBridgeTriggers(int argc, char** argv) {
 
     ResidentPad host;
     const auto idleOptions = bridgeBackendOptions(options, false);
+    if (sessionTuning) sessionTuning->publishControllers(0, {});
     if (options.virtualXbox) {
         host.backend = dualsense::createVirtualXbox360(idleOptions);
         if (!startVerifiedXbox(*host.backend, {}, [&](const auto& frame) { host.route(frame); },

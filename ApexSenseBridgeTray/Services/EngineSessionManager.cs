@@ -740,7 +740,8 @@ namespace ApexSenseBridgeTray.Services
                 lock (syncLock)
                 {
                     tuningTitle = TuningTitle(gameTitle, manualModeGame, settings);
-                    xbox = settings != null && settings.ResolveXbox(padGame ?? gameTitle);
+                    var manualGame = settings != null && settings.ForcedProfile != "none" ? manualModeGame : null;
+                    xbox = settings != null && settings.ResolveXbox(padGame ?? manualGame ?? gameTitle);
                 }
                 var selected = switchKey ?? (settings != null ? settings.SelectedControllerKey : null);
                 var deviceArgument = !string.IsNullOrEmpty(selected) &&

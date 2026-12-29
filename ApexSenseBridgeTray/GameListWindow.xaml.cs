@@ -1417,7 +1417,7 @@ namespace ApexSenseBridgeTray
 
             int connectedControllers = controllerDetection != null ? controllerDetection.CandidateCount : 0;
             bool waitingForSelection = connectedControllers == 1 && sessionManager != null &&
-                sessionManager.IsPersistent && sessionManager.ControllerLost;
+                sessionManager.ControllerLost && (sessionManager.IsPersistent || sessionManager.HasExternalSession);
             bool hasChoice = connectedControllers > 1 || waitingForSelection;
 
             Brush mutedStroke = (Brush)FindResource("TextMuted");

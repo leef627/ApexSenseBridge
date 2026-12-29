@@ -78,7 +78,9 @@ public:
 
         copy.sequence = before;
         lastSequence_ = before;
-        if (tag == before && target != loadField(block_->attachmentId)) return false;
+        if (tag == before && (target != loadField(block_->attachmentId) ||
+            loadField(block_->version) != kResidentVersion || loadField(block_->bytes) != kResidentBytes))
+            return false;
         request = copy;
         audio = audioCopy;
         return true;

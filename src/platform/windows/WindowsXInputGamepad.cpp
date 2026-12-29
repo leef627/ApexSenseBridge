@@ -25,6 +25,10 @@ public:
     explicit WindowsXInputGamepad(unsigned int index) : index_(index) {}
 
     bool poll(dualsense::DualSenseInputState& state, std::string& error) override {
+        if (static_cast<int>(index_) == virtualSlot.load(std::memory_order_relaxed)) {
+            error = "The bridge output cannot be used as its own input.";
+            return false;
+        }
         XINPUT_STATE raw{};
         const auto status = XInputGetState(index_, &raw);
         if (status != ERROR_SUCCESS) {
@@ -187,7 +191,9 @@ std::unique_ptr<XInputGamepad> openXInputGamepadForDevice(
                 "use --xinput-index only for diagnostics";
         return {};
     }
-    if (connected.size() == 1) {
+    // A single unmatched slot could be our own Xbox after a hotplug. The
+    // APEX HID/vendor sources can run without this optional XInput overlay.
+    if (connected.size() == 1 && virtualSlot.load(std::memory_order_relaxed) < 0) {
         return std::make_unique<WindowsXInputGamepad>(connected.front());
     }
     error = "The selected APEX could not be associated with one XInput slot while "

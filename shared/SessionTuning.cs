@@ -217,6 +217,7 @@ namespace ApexSenseBridge.Common
                 try
                 {
                     var resident = SessionControllerRoster.Supported(view);
+                    if (!resident && view.Capacity >= BlockSize + 4 && view.ReadUInt32(BlockSize) != 0) return false;
                     if (resident && (change.AttachmentId == 0 || change.AttachmentId != view.ReadUInt32(140))) return false;
                     if (!resident && change.AttachmentId != 0) return false;
                     var current = view.ReadUInt32(RequestOffset);

@@ -3579,6 +3579,11 @@ internal static class TrayLearningTests
             view.Write(132, 2u);
             view.Write(136, (uint)SessionControllerRoster.ExtraBytes);
             Assert(SessionControllerRoster.Read(token) == null, "Reject unknown extension versions.");
+            using (var incompatible = SessionTuningClient.Open(token))
+            {
+                Assert(!incompatible.Submit(new SessionTuningChange { GripMute = true }) &&
+                    view.ReadUInt32(8) == 0, "Unknown attachment protocol must not receive a new request.");
+            }
             view.Write(132, 1u);
             view.Write(136, 10u);
             Assert(SessionControllerRoster.Read(token) == null, "Reject truncated extensions.");
@@ -4882,6 +4887,14 @@ internal static class TrayLearningTests
                 "Manual Xbox without a game failed: " + error);
             var session = BridgeSession.ReadActiveSession(discovery);
             Assert(session != null, "Missing test discovery.");
+            var allow = typeof(ProcessMonitorService).GetMethod("ShouldInspectGames", BindingFlags.Instance | BindingFlags.NonPublic);
+            using (var monitor = new ProcessMonitorService(CreateGameList(), manager, null, settings, false))
+            {
+                Assert((bool)allow.Invoke(monitor, null), "Manual audio targets must work when auto-activation is off.");
+                settings.ForcedProfile = "none";
+                Assert(!(bool)allow.Invoke(monitor, null), "No passive scan when both activation modes are off.");
+                settings.ForcedProfile = "standard";
+            }
             using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(
                 SessionTuningClient.MappingName(session.Token), 128 + SessionControllerRoster.ExtraBytes))
             using (var view = map.CreateViewAccessor())
@@ -4908,6 +4921,16 @@ internal static class TrayLearningTests
                 Assert(!manager.FollowGamePad("Alpha", settings) && manager.UsesXboxPad,
                     "Fixed virtual pad type changed with foreground.");
             }
+            settings.VirtualControllerType = "auto";
+            Assert(manager.FollowGamePad(null, settings) && !manager.UsesXboxPad,
+                "An empty persistent session could not return to the automatic DualSense default.");
+            settings.SetGamePad("alpha", "Alpha", "xbox");
+            Assert(manager.FollowGamePad("Alpha", settings) && manager.UsesXboxPad,
+                "An empty persistent session could not start its per-game Xbox.");
+            var running = BridgeSession.ReadActiveSession(discovery);
+            Assert(!manager.FollowGamePad("Alpha", settings) &&
+                BridgeSession.ReadActiveSession(discovery).Token == running.Token,
+                "Stable output type must not recreate the session.");
         }
         finally { manager.StopSession("End handoff test"); manager.Dispose(); }
     }
